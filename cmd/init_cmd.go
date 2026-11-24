@@ -69,7 +69,8 @@ var destroyCmd = &cobra.Command{
 	Example: `
 	pgstream destroy --postgres-url <source-postgres-url> --replication-slot <replication-slot-name>
 	pgstream destroy -c config.yaml
-	pgstream destroy -c config.env`,
+	pgstream destroy -c config.env
+	pgstream destroy -c config.yaml --force`,
 }
 
 var tearDownCmd = &cobra.Command{
@@ -110,6 +111,9 @@ func initDestroyFlagBinding(cmd *cobra.Command, _ []string) {
 	if f := cmd.Flags().Lookup("upgrade"); f != nil {
 		viper.BindPFlag("upgrade", f)
 	}
+	if f := cmd.Flags().Lookup("force"); f != nil {
+		viper.BindPFlag("force", f)
+	}
 	// to be able to overwrite configuration with flags when yaml config file is
 	// provided
 	viper.BindPFlag("source.postgres.url", cmd.Flags().Lookup("postgres-url"))
@@ -141,6 +145,9 @@ func getInitOptions() []stream.InitOption {
 	}
 	if viper.GetBool("upgrade") {
 		initOpts = append(initOpts, stream.WithUpgrade())
+	}
+	if viper.GetBool("force") {
+		initOpts = append(initOpts, stream.WithForce())
 	}
 	return initOpts
 }
