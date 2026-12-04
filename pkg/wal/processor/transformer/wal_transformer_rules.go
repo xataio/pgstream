@@ -39,6 +39,7 @@ var (
 	errArrayCountsRequired         = errors.New(`min_count and max_count are required when array_options.generator is "random"`)
 	errArrayCountsNotAllowed       = errors.New(`min_count and max_count are only valid when array_options.generator is "random"`)
 	errArrayOptionsRequirePostgres = errors.New("array_options requires a source postgres connection, which resolves the column type")
+	errArrayOptionsRequireColumn   = errors.New("array_options requires the column to exist on the source, which resolves the column type")
 )
 
 func (o *ArrayOptions) toArrayConfig() (transformers.ArrayConfig, error) {
