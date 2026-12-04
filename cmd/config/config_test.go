@@ -3,6 +3,8 @@
 package config
 
 import (
+	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -82,4 +84,45 @@ func TestApplyPostgresBulkBatchDefaults(t *testing.T) {
 			require.Equal(t, defaultPostgresBulkBatchTimeout, cfg.BatchTimeout)
 		})
 	}
+}
+
+func TestLoadFile_announcesConfigFileOnStderr(t *testing.T) {
+	// not parallel: it replaces os.Stdout and os.Stderr
+	stdout, stderr := captureOutput(t, func() {
+		require.NoError(t, LoadFile("test/test_config.yaml"))
+	})
+
+	// stdout is reserved for command output, such as `status --json`
+	require.Empty(t, stdout)
+	require.Equal(t, "using config file: test/test_config.yaml\n", stderr)
+}
+
+func captureOutput(t *testing.T, fn func()) (string, string) {
+	t.Helper()
+
+	read := func(f **os.File) (func() string, func()) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		orig := *f
+		*f = w
+		done := make(chan string)
+		go func() {
+			b, _ := io.ReadAll(r)
+			done <- string(b)
+		}()
+		restore := func() { *f = orig }
+		return func() string {
+			w.Close()
+			restore()
+			return <-done
+		}, restore
+	}
+
+	stdout, restoreStdout := read(&os.Stdout)
+	defer restoreStdout()
+	stderr, restoreStderr := read(&os.Stderr)
+	defer restoreStderr()
+
+	fn()
+	return stdout(), stderr()
 }

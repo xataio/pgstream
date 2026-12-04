@@ -42,7 +42,9 @@ func loadFile(file string, announce bool) error {
 		return nil
 	}
 	if announce {
-		fmt.Printf("using config file: %s\n", file) //nolint:forbidigo //logger hasn't been configured yet
+		// The logger hasn't been configured yet. Write to stderr, so that the
+		// message does not mix with command output on stdout (status --json).
+		fmt.Fprintf(os.Stderr, "using config file: %s\n", file)
 	}
 	buf, err := os.ReadFile(file)
 	if err != nil {
