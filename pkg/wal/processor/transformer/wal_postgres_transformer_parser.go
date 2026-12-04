@@ -152,9 +152,18 @@ func (v *PostgresTransformerParser) ParseAndValidate(ctx context.Context, rules 
 	var uniquenessErrs []string
 	transformerMap := NewTransformerMap()
 	for tableIdx, table := range rules.Transformers {
-		fieldDescriptions, err := v.getFieldDescriptions(context.Background(), table.Schema, table.Table)
+		fieldDescriptions, err := v.getFieldDescriptions(ctx, table.Schema, table.Table)
 		if err != nil {
-			return nil, err
+			var relationErr *pglib.ErrRelationDoesNotExist
+			if !errors.As(err, &relationErr) {
+				return nil, err
+			}
+			// the table is not created yet, or was dropped. Its rules are
+			// kept, so they apply as soon as the table exists
+			if err := v.addMissingTableRules(tableIdx, table, transformerMap); err != nil {
+				return nil, err
+			}
+			continue
 		}
 
 		multiDimensionalColumns, err := v.getMultiDimensionalColumns(ctx, table.Schema, table.Table)
@@ -176,20 +185,11 @@ func (v *PostgresTransformerParser) ParseAndValidate(ctx context.Context, rules 
 		}
 
 		for colName, transformerRules := range table.ColumnRules {
-			cfg := transformerRulesToConfig(transformerRules)
+			cfg := v.ruleConfig(transformerRules)
 
 			if cfg.Name == "" || cfg.Name == "noop" {
 				transformerMap.AddNoopTransformer(table.Schema, table.Table, colName)
 				continue
-			}
-
-			switch cfg.Name {
-			case transformers.PGAnonymizer, transformers.LookupChoice:
-				// these transformers require a connection pool, set
-				// the source PG URL if not provided
-				if cfg.Parameters["postgres_url"] == nil {
-					cfg.Parameters["postgres_url"] = v.connURL
-				}
 			}
 
 			if _, multiDimensional := multiDimensionalColumns[colName]; multiDimensional {
@@ -199,8 +199,15 @@ func (v *PostgresTransformerParser) ParseAndValidate(ctx context.Context, rules 
 			// get the data type so that we can later validate if it's compatible with the configured transformer
 			colType, found := mappedColumnTypes[colName]
 			if !found {
-				// validate that the column in the rules is present in the table
-				return nil, fmt.Errorf("%s: column %s not found in table %q.%q", tableRulePosition(tableIdx), colName, table.Schema, table.Table)
+				// the column is not added yet, or was dropped. The rule is
+				// kept, so it applies as soon as the column exists
+				if err := v.addMissingColumnRule(tableIdx, table.Schema, table.Table, colName, cfg, transformerRules, transformerMap); err != nil {
+					return nil, err
+				}
+				v.warnings = append(v.warnings, fmt.Sprintf(
+					"%s: column '%s' not found in table %q.%q. The rule applies when the column is added. The column type and unique indexes are validated on the next start",
+					tableRulePosition(tableIdx), colName, table.Schema, table.Table))
+				continue
 			}
 
 			dataTypeName, nameErr := v.pgtypeMap.TypeForOID(ctx, colType.oid)
@@ -278,6 +285,61 @@ func (v *PostgresTransformerParser) ParseAndValidate(ctx context.Context, rules 
 	}
 
 	return transformerMap, nil
+}
+
+// ruleConfig returns the transformer config for a column rule, with the
+// source connection set for the transformers that query it.
+func (v *PostgresTransformerParser) ruleConfig(rules TransformerRules) *transformers.Config {
+	cfg := transformerRulesToConfig(rules)
+	switch cfg.Name {
+	case transformers.PGAnonymizer, transformers.LookupChoice:
+		// these transformers require a connection pool, set
+		// the source PG URL if not provided
+		if cfg.Parameters == nil {
+			cfg.Parameters = transformers.ParameterValues{}
+		}
+		if cfg.Parameters["postgres_url"] == nil {
+			cfg.Parameters["postgres_url"] = v.connURL
+		}
+	}
+	return cfg
+}
+
+// addMissingTableRules registers the rules of a table that does not exist on
+// the source. The rules apply when the table is created, and a strict
+// validation mode accepts the CREATE TABLE when they cover all its columns.
+func (v *PostgresTransformerParser) addMissingTableRules(tableIdx int, table TableRules, transformerMap *TransformerMap) error {
+	for colName, transformerRules := range table.ColumnRules {
+		cfg := v.ruleConfig(transformerRules)
+		if cfg.Name == "" || cfg.Name == "noop" {
+			transformerMap.AddNoopTransformer(table.Schema, table.Table, colName)
+			continue
+		}
+		if err := v.addMissingColumnRule(tableIdx, table.Schema, table.Table, colName, cfg, transformerRules, transformerMap); err != nil {
+			return err
+		}
+	}
+	v.warnings = append(v.warnings, fmt.Sprintf(
+		"%s: table %q.%q not found. Its rules apply when the table is created. The column types and unique indexes are validated on the next start",
+		tableRulePosition(tableIdx), table.Schema, table.Table))
+	return nil
+}
+
+// addMissingColumnRule registers the rule of a column that does not exist on
+// the source. Only the transformer configuration is validated: the checks
+// that need the column type run on the next start, when the column exists.
+func (v *PostgresTransformerParser) addMissingColumnRule(tableIdx int, schema, table, colName string, cfg *transformers.Config, rules TransformerRules, transformerMap *TransformerMap) error {
+	// without the column type, there is no way to know if the column is an
+	// array, which the array options need
+	if rules.ArrayOptions != nil {
+		return columnRuleError(tableIdx, schema, table, colName, errArrayOptionsRequireColumn)
+	}
+	transformer, err := v.builder.New(cfg)
+	if err != nil {
+		return columnRuleError(tableIdx, schema, table, colName, err)
+	}
+	transformerMap.AddActiveTransformer(schema, table, colName, transformer)
+	return nil
 }
 
 func (v *PostgresTransformerParser) resolveColumnType(ctx context.Context, colType columnType) (resolvedType, error) {
@@ -436,7 +498,7 @@ func (v *PostgresTransformerParser) getFieldDescriptions(ctx context.Context, sc
 	}
 	defer rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading columns for table %q.%q: %w", schema, table, err)
+		return nil, fmt.Errorf("reading columns for table %q.%q: %w", schema, table, pglib.MapError(err))
 	}
 	// the descriptions belong to the connection and are overwritten by the
 	// next query on it, so the caller gets a copy it can keep
