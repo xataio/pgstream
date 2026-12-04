@@ -31,6 +31,16 @@ type MigrationStatus struct {
 	ExpectedMigrationCount uint
 }
 
+const (
+	coreMigrationsTableName     = "schema_migrations_core"
+	injectorMigrationsTableName = "schema_migrations_injector"
+	// Core migration 2 creates event triggers and can be left dirty when init
+	// fails due to insufficient privileges. Its down migration uses DROP IF
+	// EXISTS for the triggers and function, so forcing version 2 and retrying
+	// Down cleans up whichever objects exist before reverting version 1.
+	recoverableDirtyCoreVersion = 2
+)
+
 var (
 	ErrNoChange         = errors.New("no change")
 	ErrNoAssetsProvided = errors.New("no migration assets provided")
@@ -91,11 +101,27 @@ func (m *Migrator) Up() error {
 func (m *Migrator) Down() error {
 	for i := len(m.migrators) - 1; i >= 0; i-- {
 		migrator := m.migrators[i]
-		if err := migrator.Down(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		err := migrator.Down()
+		if err != nil && m.canRecoverDirtyDown(i, err) {
+			if forceErr := migrator.Force(recoverableDirtyCoreVersion); forceErr != nil {
+				return mapError(forceErr)
+			}
+			err = migrator.Down()
+		}
+		if err != nil && !errors.Is(err, migrate.ErrNoChange) {
 			return mapError(err)
 		}
 	}
 	return nil
+}
+
+func (m *Migrator) canRecoverDirtyDown(idx int, err error) bool {
+	if idx < 0 || idx >= len(m.assets) || m.assets[idx] == nil || m.assets[idx].TableName != coreMigrationsTableName {
+		return false
+	}
+
+	var dirtyErr migrate.ErrDirty
+	return errors.As(err, &dirtyErr) && dirtyErr.Version == recoverableDirtyCoreVersion
 }
 
 func (m *Migrator) Close() {
@@ -138,7 +164,7 @@ func GetInjectorMigrationAssets() *MigrationAssets {
 	return &MigrationAssets{
 		AssetNames: pginjectormigrations.AssetNames(),
 		AssetFn:    pginjectormigrations.Asset,
-		TableName:  "schema_migrations_injector",
+		TableName:  injectorMigrationsTableName,
 	}
 }
 
@@ -146,7 +172,7 @@ func GetCoreMigrationAssets() *MigrationAssets {
 	return &MigrationAssets{
 		AssetNames: pgcoremigrations.AssetNames(),
 		AssetFn:    pgcoremigrations.Asset,
-		TableName:  "schema_migrations_core",
+		TableName:  coreMigrationsTableName,
 	}
 }
 
