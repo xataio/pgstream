@@ -187,7 +187,7 @@ func (v *PostgresTransformerParser) ParseAndValidate(ctx context.Context, rules 
 		for colName, transformerRules := range table.ColumnRules {
 			cfg := v.ruleConfig(transformerRules)
 
-			if cfg.Name == "" || cfg.Name == "noop" {
+			if isNoopRule(cfg) {
 				transformerMap.AddNoopTransformer(table.Schema, table.Table, colName)
 				continue
 			}
@@ -311,7 +311,7 @@ func (v *PostgresTransformerParser) ruleConfig(rules TransformerRules) *transfor
 func (v *PostgresTransformerParser) addMissingTableRules(tableIdx int, table TableRules, transformerMap *TransformerMap) error {
 	for colName, transformerRules := range table.ColumnRules {
 		cfg := v.ruleConfig(transformerRules)
-		if cfg.Name == "" || cfg.Name == "noop" {
+		if isNoopRule(cfg) {
 			transformerMap.AddNoopTransformer(table.Schema, table.Table, colName)
 			continue
 		}
