@@ -91,6 +91,12 @@ func Prepare() *cobra.Command {
 	tearDownCmd.Flags().Bool("with-injector", false, "Whether to also tear down the injector related database objects")
 	tearDownCmd.Flags().Bool("migrations-only", false, "Whether to only revert the database migrations")
 
+	// anonymize cmd
+	anonymizeCmd.Flags().StringSlice("columns", nil, "List of columns to anonymize, in the format <schema>.<table>.<column>. If the schema is not specified, the public schema is used. Each column must have a transformation rule in the configuration")
+	anonymizeCmd.Flags().Uint("batch-size", 1000, "Number of rows to read, transform and write in each transaction")
+	anonymizeCmd.Flags().Bool("skip-replication-check", false, "Do not check that the replication slot is not in use. Use only when you are sure that pgstream is stopped")
+	anonymizeCmd.MarkFlagRequired("columns")
+
 	// snapshot cmd
 	snapshotCmd.Flags().String("postgres-url", "", "Source postgres database to perform the snapshot from")
 	snapshotCmd.Flags().String("target", "", "Target type. One of postgres, opensearch, elasticsearch, kafka")
@@ -150,6 +156,7 @@ func Prepare() *cobra.Command {
 	rootCmd.AddCommand(statusCmd)
 	rootCmd.AddCommand(validateCmd)
 	rootCmd.AddCommand(withExperimental(checkCmd))
+	rootCmd.AddCommand(withExperimental(anonymizeCmd))
 	return rootCmd
 }
 

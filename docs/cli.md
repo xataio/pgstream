@@ -212,6 +212,50 @@ pgstream snapshot --config config.env
 - `cpu.prof` - CPU profiling data for performance analysis
 - `mem.prof` - Memory allocation profiling data
 
+### anonymize
+
+⚠️ This command is experimental.
+
+Anonymize applies transformation rules to rows that are already in a PostgreSQL target.
+
+```bash
+pgstream anonymize --config <config-file> --columns <schema.table.column> [flags]
+```
+
+**Description:**
+Use the `anonymize` command when you add a transformation rule for a column after pgstream copied the column to the target. The command does not snapshot the database again. It:
+
+- Reads the rows of each table from the target, in primary key order, in batches
+- Transforms the values of the given columns with the rules in the configuration file
+- Writes the transformed values back to the same rows of the target
+- Records its progress in the `pgstream.anonymize_progress` table of the target, in the same transaction as each batch
+
+The tables, columns and indexes of the target stay available while the command runs.
+
+**Prerequisites:**
+
+- The target must be PostgreSQL
+- Each column must have a transformation rule in the configuration file
+- Each table must have a primary key
+- pgstream must be stopped. The command makes sure that the replication slot is not in use
+
+**Flags:**
+
+- `--columns` - List of columns to anonymize, in the format `<schema>.<table>.<column>`. If the schema is not specified, the public schema is used. Each column must have a transformation rule in the configuration
+- `--batch-size` - Number of rows to read, transform and write in each transaction. The default is 1000
+- `--skip-replication-check` - Do not check that the replication slot is not in use. Use only when you are sure that pgstream is stopped
+
+**Examples:**
+
+```bash
+# Anonymize the email column of the users table with the rule in the configuration file
+pgstream anonymize --config config.yaml --columns public.users.email
+# Anonymize more than one column
+pgstream anonymize --config config.yaml --columns public.users.email,public.users.phone,public.orders.address
+```
+
+For the complete procedure, see [Anonymizing existing rows](transformers.md#anonymizing-existing-rows).
+
 ### status
 
 Checks the status of pgstream initialisation and provided configuration.
