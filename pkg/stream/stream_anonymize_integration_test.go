@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -204,5 +205,73 @@ func TestAnonymize_Integration(t *testing.T) {
 		_, err = run("public.users.email")
 		require.ErrorIs(t, err, anonymize.ErrReplicationActive)
 		require.Equal(t, 0, countRows(t, "SELECT count(*) FROM public.users WHERE email = $1", literal))
+	})
+
+	t.Run("rejects a target that a pgstream process writes to", func(t *testing.T) {
+		resetTarget(t)
+		_, release, err := holdTargetWriteLock(ctx, loglib.NewNoopLogger(), config)
+		require.NoError(t, err)
+		defer release()
+
+		_, err = run("public.users.email")
+		require.ErrorIs(t, err, anonymize.ErrTargetInUse)
+		require.Equal(t, 0, countRows(t, "SELECT count(*) FROM public.users WHERE email = $1", literal))
+	})
+
+	t.Run("keeps pgstream from starting while anonymize runs", func(t *testing.T) {
+		lock, err := pglib.AcquireTargetWriteLock(ctx, targetURL, true)
+		require.NoError(t, err)
+		defer lock.Release(ctx)
+
+		_, _, err = holdTargetWriteLock(ctx, loglib.NewNoopLogger(), config)
+		require.ErrorIs(t, err, ErrTargetAnonymizing)
+	})
+
+	t.Run("pgstream processes share the lock", func(t *testing.T) {
+		_, release1, err := holdTargetWriteLock(ctx, loglib.NewNoopLogger(), config)
+		require.NoError(t, err)
+		defer release1()
+		_, release2, err := holdTargetWriteLock(ctx, loglib.NewNoopLogger(), config)
+		require.NoError(t, err)
+		require.NoError(t, release2())
+	})
+
+	t.Run("stops pgstream when anonymize takes a lost lock", func(t *testing.T) {
+		defaultInterval := targetLockCheckInterval
+		targetLockCheckInterval = 50 * time.Millisecond
+		defer func() { targetLockCheckInterval = defaultInterval }()
+
+		lockCtx, release, err := holdTargetWriteLock(ctx, loglib.NewNoopLogger(), config)
+		require.NoError(t, err)
+		defer release()
+
+		// the session of the lock is lost, and anonymize takes the lock
+		// before the watcher can take it again
+		_, err = targetConn.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_locks
+			WHERE locktype = 'advisory' AND classid = 1885827956 AND objid = 1 AND objsubid = 2`)
+		require.NoError(t, err)
+		lock, err := pglib.AcquireTargetWriteLock(ctx, targetURL, true)
+		require.NoError(t, err)
+		defer lock.Release(ctx)
+
+		select {
+		case <-lockCtx.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("the context was not cancelled after the lock was lost")
+		}
+		require.ErrorIs(t, context.Cause(lockCtx), ErrTargetAnonymizing)
+		require.ErrorIs(t, release(), ErrTargetAnonymizing)
+	})
+
+	t.Run("does not take the lock on a target database that does not exist", func(t *testing.T) {
+		missingURL, err := url.Parse(targetURL)
+		require.NoError(t, err)
+		missingURL.Path = "/does_not_exist"
+		missingConfig := &Config{Processor: ProcessorConfig{
+			Postgres: &PostgresProcessorConfig{BatchWriter: pgwriter.Config{URL: missingURL.String()}},
+		}}
+		_, release, err := holdTargetWriteLock(ctx, loglib.NewNoopLogger(), missingConfig)
+		require.NoError(t, err)
+		require.NoError(t, release())
 	})
 }

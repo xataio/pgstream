@@ -3,9 +3,13 @@
 package anonymize
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	pglib "github.com/xataio/pgstream/internal/postgres"
+	loglib "github.com/xataio/pgstream/pkg/log"
 )
 
 func TestParseColumns(t *testing.T) {
@@ -86,4 +90,42 @@ func TestBuildSelectQuery(t *testing.T) {
 	require.Equal(t,
 		`SELECT t.*, "tenant"::text AS __pgstream_anonymize_key_0, "id"::text AS __pgstream_anonymize_key_1 FROM ONLY "public"."orders" AS t WHERE ("tenant", "id") > ($1::text::integer, $2::text::uuid) ORDER BY "tenant", "id" LIMIT 100 FOR UPDATE`,
 		buildSelectQuery(plan, true, 100))
+}
+
+func TestAnonymizer_Run_TargetLock(t *testing.T) {
+	t.Parallel()
+
+	errTest := errors.New("oh noes")
+
+	tests := []struct {
+		name    string
+		lockErr error
+		wantErr error
+	}{
+		{
+			name:    "another pgstream process holds the lock",
+			lockErr: pglib.ErrTargetWriteLockHeld,
+			wantErr: ErrTargetInUse,
+		},
+		{
+			name:    "the lock cannot be taken",
+			lockErr: errTest,
+			wantErr: errTest,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := &Anonymizer{
+				logger: loglib.NewNoopLogger(),
+				cfg:    &Config{TargetURL: "postgres://target"},
+				acquireLock: func(context.Context, string) (targetLock, error) {
+					return nil, tc.lockErr
+				},
+			}
+			_, err := a.Run(context.Background())
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
 }

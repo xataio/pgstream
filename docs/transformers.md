@@ -168,7 +168,17 @@ The command reads the rows from the target, transforms the values of the given c
 
 Do the steps in this order. The command transforms the values that are in the target. If pgstream runs with the new rule before the command, the target can contain values that are already transformed, and the command transforms them a second time. With a deterministic transformer, the same source value then gets different values in different rows. If pgstream runs with the old rule while the command runs, pgstream can write original values over the transformed values.
 
-The command makes sure that the replication slot of the configuration is not in use. If the slot is in use, the command stops with an error. If pgstream reads from Kafka, the command cannot do this check. Make sure that the Kafka consumer is stopped.
+The command makes sure that no other pgstream process writes to the target:
+
+- **Target write lock.** The `run` and `snapshot` commands hold an advisory lock on a PostgreSQL target in shared mode while they run. The `anonymize` command holds the same lock in exclusive mode. If pgstream runs, `anonymize` stops with an error. If `anonymize` runs, `run` and `snapshot` stop with an error and do not start. This check also applies when pgstream reads from Kafka.
+- **Replication slot.** The command also makes sure that the replication slot of the configuration is not in use. pgstream versions before the target write lock do not take the lock, so this second check finds them too. To skip this check, use `--skip-replication-check`.
+
+The lock belongs to the session of a dedicated connection to the target. If that connection is lost, the lock is released:
+
+- `run` and `snapshot` check the connection every 10 seconds and take the lock again. If `anonymize` took the lock in the meantime, they stop with an error.
+- `anonymize` checks the connection before each batch. If the connection is lost, it stops with an error. Stop pgstream, then run the command again to continue.
+
+⚠️ Session advisory locks do not work through a connection pooler in transaction mode, such as PgBouncer with `pool_mode = transaction`. Use a direct connection, or a pooler in session mode, for the target URL.
 
 ### Progress and restarts
 
@@ -176,6 +186,7 @@ The command processes each table in batches of rows, in primary key order. Each 
 
 - If the command stops, run it again with the same columns. It continues after the last batch that it completed. It does not transform a value twice.
 - When the command completes a column, it does not transform the column again. To transform a column again, delete the row of the column from `pgstream.anonymize_progress`. Make sure first that the target contains the original values of the column.
+- The command creates the `pgstream` schema in the target if it does not exist. To remove the progress table, run `DROP TABLE pgstream.anonymize_progress;` on the target. The `destroy` command does not remove it, because `destroy` runs on the source database. Remove the table only when you do not need the progress records. Without them, the command can transform a completed column again.
 - If you give columns of the same table that are at different points of an interrupted run, the command stops with an error. Run the command with the columns of the interrupted run first.
 
 During the run, other clients can read rows that are transformed and rows that are not transformed yet. Wait until the command completes before you create copies or branches of the target.

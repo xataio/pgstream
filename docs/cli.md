@@ -237,7 +237,7 @@ The tables, columns and indexes of the target stay available while the command r
 - The target must be PostgreSQL
 - Each column must have a transformation rule in the configuration file
 - Each table must have a primary key
-- pgstream must be stopped. The command makes sure that the replication slot is not in use
+- pgstream must be stopped. The command takes the target write lock in exclusive mode, and makes sure that the replication slot is not in use. See [Anonymizing existing rows](transformers.md#anonymizing-existing-rows)
 
 **Flags:**
 

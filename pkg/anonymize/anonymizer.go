@@ -34,6 +34,16 @@ type Anonymizer struct {
 	processor  processor.Processor
 	sink       *captureSink
 	cfg        *Config
+	// lock is the target write lock in exclusive mode. No other pgstream
+	// process can write to the target while the anonymizer holds it.
+	lock targetLock
+	// acquireLock takes the target write lock in exclusive mode
+	acquireLock func(ctx context.Context, url string) (targetLock, error)
+}
+
+type targetLock interface {
+	Check(ctx context.Context) error
+	Release(ctx context.Context) error
 }
 
 // ProcessorWrapper wraps the processor that receives the transformed rows with
@@ -57,6 +67,8 @@ type TableResult struct {
 
 var (
 	ErrReplicationActive  = errors.New("the replication slot is in use. Stop pgstream before you anonymize existing rows")
+	ErrTargetInUse        = errors.New("another pgstream process writes to the target database. Stop pgstream, and any other pgstream anonymize run, before you anonymize existing rows")
+	errTargetLockLost     = errors.New("lost the target write lock, so another pgstream process can write to the target. Stop pgstream and run the command again to continue")
 	errTableNotFound      = errors.New("table not found in the target database")
 	errColumnNotFound     = errors.New("column not found in the target table")
 	errNoPrimaryKey       = errors.New("table has no primary key, which is required to anonymize existing rows")
@@ -86,6 +98,9 @@ func New(ctx context.Context, cfg *Config, wrap ProcessorWrapper, opts ...Option
 		mapper: pglib.NewMapper(conn),
 		sink:   &captureSink{},
 		cfg:    cfg,
+		acquireLock: func(ctx context.Context, url string) (targetLock, error) {
+			return pglib.AcquireTargetWriteLock(ctx, url, true)
+		},
 	}
 
 	if cfg.SourceURL != "" && !cfg.SkipReplicationCheck {
@@ -120,6 +135,24 @@ func WithLogger(l loglib.Logger) Option {
 // Run anonymizes the configured columns of every configured table. The tables
 // are processed one after the other.
 func (a *Anonymizer) Run(ctx context.Context) ([]TableResult, error) {
+	// the lock keeps the pgstream processes that take it from writing to the
+	// target while the anonymizer runs. Older pgstream versions do not take
+	// it, so the replication slot check stays as a second check.
+	lock, err := a.acquireLock(ctx, a.cfg.TargetURL)
+	switch {
+	case errors.Is(err, pglib.ErrTargetWriteLockHeld):
+		return nil, ErrTargetInUse
+	case err != nil:
+		return nil, fmt.Errorf("taking the target write lock: %w", err)
+	}
+	a.lock = lock
+	defer func() {
+		if err := lock.Release(context.Background()); err != nil {
+			a.logger.Warn(err, "releasing the target write lock")
+		}
+		a.lock = nil
+	}()
+
 	if err := a.checkReplicationStopped(ctx); err != nil {
 		return nil, err
 	}
@@ -245,6 +278,13 @@ func (a *Anonymizer) anonymizeTable(ctx context.Context, tc TableColumns) (*Tabl
 
 	lastKey := plan.startKey
 	for {
+		// a lost lock session no longer holds the lock, so another pgstream
+		// process can start. Stop before the next batch. The batches that
+		// are committed are recorded, so a new run continues after them.
+		if err := a.lock.Check(ctx); err != nil {
+			a.logger.Error(err, "checking the target write lock")
+			return nil, errTargetLockLost
+		}
 		rowsRead, rowsUpdated, newKey, err := a.anonymizeBatch(ctx, plan, lastKey)
 		if err != nil {
 			return nil, err
