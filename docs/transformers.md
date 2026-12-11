@@ -1637,4 +1637,19 @@ transformations:
 ```
 
 Validation mode can be set to `strict` or `relaxed` for all tables at once. Or it can be determined for each table individually, by setting the higher level `validation_mode` parameter to `table_level`. When it is set to strict, pgstream will throw an error if any of the columns in the table do not have a transformer defined. When set to relaxed, pgstream will skip any columns that do not have a transformer defined. Also in strict mode, all snapshot tables must be provided in the transformation config.
+
+#### Rules for columns and tables that do not exist yet
+
+A rule can name a column or a table that does not exist on the source. pgstream keeps the rule and logs a warning at startup. The rule applies when a schema change adds the column or creates the table. Use this to add the rule before you apply a migration. Then no value of the new column reaches the target untransformed.
+
+In strict validation mode, a schema change that adds a column or a table stops the pipeline when the rules do not cover it. A rule that you add before the migration covers the new column. For a new table, the rules must cover all of its columns.
+
+A rule for a column or a table that was dropped also gives a warning, not an error. Remove the rule when it is no longer necessary.
+
+When the column does not exist, pgstream cannot read its type. These limits apply until the next start, when the column exists and pgstream validates the rule fully:
+
+- pgstream does not check that the transformer supports the column type. If the transformer cannot transform a value, the `on_error` setting applies.
+- pgstream does not check unique indexes on the column.
+- `array_options` is not supported. A rule with `array_options` for a column that does not exist stops the startup.
+
 For details on how to use and configure the transformer, check the [transformer tutorial](tutorials/postgres_transformer.md).

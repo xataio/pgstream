@@ -91,8 +91,13 @@
       "name": "destroy",
       "short": "It destroys any pgstream setup, removing the replication slot and all the relevant tables/functions/triggers, along with the internal pgstream schema",
       "use": "destroy",
-      "example": "\n\tpgstream destroy --postgres-url <source-postgres-url> --replication-slot <replication-slot-name>\n\tpgstream destroy -c config.yaml\n\tpgstream destroy -c config.env",
+      "example": "\n\tpgstream destroy --postgres-url <source-postgres-url> --replication-slot <replication-slot-name>\n\tpgstream destroy -c config.yaml\n\tpgstream destroy -c config.env\n\tpgstream destroy -c config.yaml --force",
       "flags": [
+        {
+          "name": "force",
+          "description": "Whether to revert the database migrations even when a previous migration run did not complete and left them in a dirty state",
+          "default": "false"
+        },
         {
           "name": "migrations-only",
           "description": "Whether to only revert the database migrations",

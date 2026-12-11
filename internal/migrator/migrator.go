@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/source"
 	bindata "github.com/golang-migrate/migrate/v4/source/go_bindata"
 	pgcoremigrations "github.com/xataio/pgstream/migrations/postgres/core"
 	pginjectormigrations "github.com/xataio/pgstream/migrations/postgres/injector"
@@ -16,6 +17,9 @@ import (
 type Migrator struct {
 	migrators []*migrate.Migrate
 	assets    []*MigrationAssets
+	// latestVersions holds the highest migration version of each assets set,
+	// in the same order as migrators.
+	latestVersions []uint
 }
 
 type MigrationAssets struct {
@@ -35,6 +39,9 @@ var (
 	ErrNoChange         = errors.New("no change")
 	ErrNoAssetsProvided = errors.New("no migration assets provided")
 	ErrNoMigration      = errors.New("no migration found")
+	// ErrDirty is returned when a previous migration run did not complete, so
+	// the recorded version does not reliably describe the database state.
+	ErrDirty = errors.New("dirty migration version")
 )
 
 // NewPGMigrator creates a new Migrator instance for the provided Postgres URL
@@ -47,7 +54,13 @@ func NewPGMigrator(pgURL string, migrationAssets []*MigrationAssets) (*Migrator,
 	}
 
 	migrators := make([]*migrate.Migrate, 0, len(migrationAssets))
+	latestVersions := make([]uint, 0, len(migrationAssets))
 	for _, assets := range migrationAssets {
+		latest, err := latestVersion(assets.AssetNames)
+		if err != nil {
+			return nil, err
+		}
+
 		src := bindata.Resource(assets.AssetNames, assets.AssetFn)
 		d, err := bindata.WithInstance(src)
 		if err != nil {
@@ -71,9 +84,10 @@ func NewPGMigrator(pgURL string, migrationAssets []*MigrationAssets) (*Migrator,
 			return nil, err
 		}
 		migrators = append(migrators, m)
+		latestVersions = append(latestVersions, latest)
 	}
 
-	return &Migrator{migrators: migrators, assets: migrationAssets}, nil
+	return &Migrator{migrators: migrators, assets: migrationAssets, latestVersions: latestVersions}, nil
 }
 
 // Up will apply all the migrations provided in the migration assets.
@@ -96,6 +110,32 @@ func (m *Migrator) Down() error {
 		}
 	}
 	return nil
+}
+
+// ForceDirtyToLatest clears the dirty state of every migration table that has
+// one, by forcing its version to the latest available migration. A following
+// Down then runs every down migration, which reverts the database whichever
+// migration failed. This relies on all down migrations tolerating objects that
+// do not exist. It returns the names of the tables that were forced.
+func (m *Migrator) ForceDirtyToLatest() ([]string, error) {
+	var forced []string
+	for i, migrator := range m.migrators {
+		_, dirty, err := migrator.Version()
+		if err != nil {
+			if errors.Is(err, migrate.ErrNilVersion) {
+				continue
+			}
+			return forced, fmt.Errorf("getting migration version: %w", mapError(err))
+		}
+		if !dirty {
+			continue
+		}
+		if err := migrator.Force(int(m.latestVersions[i])); err != nil {
+			return forced, fmt.Errorf("forcing migration version for %s: %w", m.assets[i].TableName, err)
+		}
+		forced = append(forced, m.assets[i].TableName)
+	}
+	return forced, nil
 }
 
 func (m *Migrator) Close() {
@@ -150,7 +190,23 @@ func GetCoreMigrationAssets() *MigrationAssets {
 	}
 }
 
+func latestVersion(assetNames []string) (uint, error) {
+	var latest uint
+	for _, name := range assetNames {
+		migration, err := source.Parse(name)
+		if err != nil {
+			return 0, fmt.Errorf("parsing migration asset name %q: %w", name, err)
+		}
+		latest = max(latest, migration.Version)
+	}
+	return latest, nil
+}
+
 func mapError(err error) error {
+	var dirtyErr migrate.ErrDirty
+	if errors.As(err, &dirtyErr) {
+		return fmt.Errorf("%w %d", ErrDirty, dirtyErr.Version)
+	}
 	if errors.Is(err, migrate.ErrNilVersion) {
 		return ErrNoMigration
 	}

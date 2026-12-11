@@ -83,7 +83,9 @@ func Prepare() *cobra.Command {
 	destroyCmd.Flags().Bool("with-injector", false, "Whether to also destroy the injector related database objects")
 	destroyCmd.Flags().Bool("migrations-only", false, "Whether to only revert the database migrations")
 	destroyCmd.Flags().Bool("slot-only", false, "Whether to only drop the replication slot, leaving the pgstream schema and migrations in place")
+	destroyCmd.Flags().Bool("force", false, "Whether to revert the database migrations even when a previous migration run did not complete and left them in a dirty state")
 	destroyCmd.MarkFlagsMutuallyExclusive("migrations-only", "slot-only")
+	destroyCmd.MarkFlagsMutuallyExclusive("force", "slot-only")
 
 	// tear down cmd
 	tearDownCmd.Flags().String("postgres-url", "", "Source postgres URL where pgstream tear down will be run")
