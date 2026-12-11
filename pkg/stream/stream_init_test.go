@@ -4,11 +4,13 @@ package stream
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	migratorlib "github.com/xataio/pgstream/internal/migrator"
 	"github.com/xataio/pgstream/internal/testcontainers"
 )
 
@@ -179,6 +181,14 @@ func TestWithUpgrade(t *testing.T) {
 	require.True(t, cfg.Upgrade)
 }
 
+func TestWithForce(t *testing.T) {
+	t.Parallel()
+
+	cfg := &InitConfig{}
+	WithForce()(cfg)
+	require.True(t, cfg.Force)
+}
+
 func TestWithSlotOnly(t *testing.T) {
 	t.Parallel()
 
@@ -212,6 +222,11 @@ func TestInit_ConflictingRestrictions(t *testing.T) {
 			cfg:     &InitConfig{PostgresURL: url, Upgrade: true, SlotOnly: true},
 			wantErr: errUpgradeAndSlotOnly,
 		},
+		{
+			name:    "force with slot-only",
+			cfg:     &InitConfig{PostgresURL: url, Force: true, SlotOnly: true},
+			wantErr: errForceAndSlotOnly,
+		},
 	}
 
 	for _, tc := range tests {
@@ -222,6 +237,135 @@ func TestInit_ConflictingRestrictions(t *testing.T) {
 			require.ErrorIs(t, Destroy(context.Background(), tc.cfg), tc.wantErr)
 		})
 	}
+}
+
+func TestDestroy_DirtyMigrations(t *testing.T) {
+	if os.Getenv("PGSTREAM_INTEGRATION_TESTS") == "" {
+		t.Skip("skipping integration test")
+	}
+
+	tests := []struct {
+		name           string
+		migrationsOnly bool
+		force          bool
+
+		wantErr    error
+		wantSchema bool
+	}{
+		{
+			name:           "migrations only, without force",
+			migrationsOnly: true,
+			wantErr:        migratorlib.ErrDirty,
+			wantSchema:     true,
+		},
+		{
+			name:           "migrations only, with force",
+			migrationsOnly: true,
+			force:          true,
+			wantSchema:     true,
+		},
+		{
+			name:       "full destroy, without force",
+			wantErr:    migratorlib.ErrDirty,
+			wantSchema: true,
+		},
+		{
+			name:  "full destroy, with force",
+			force: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			conn, err := pgx.Connect(ctx, testPGURL)
+			require.NoError(t, err)
+			t.Cleanup(func() { conn.Close(ctx) })
+
+			cleanupAllState(t, ctx, conn)
+			t.Cleanup(func() { cleanupAllState(t, ctx, conn) })
+			setupFailedCoreMigration2(t, ctx, conn)
+
+			err = Destroy(ctx, &InitConfig{
+				PostgresURL:    testPGURL,
+				MigrationsOnly: tc.migrationsOnly,
+				Force:          tc.force,
+			})
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assertMigrationVersion(t, ctx, conn, "schema_migrations_core", 2, true)
+				return
+			}
+			require.NoError(t, err)
+
+			require.Equal(t, tc.wantSchema, schemaExists(t, ctx, conn, "pgstream"))
+			require.Zero(t, countPGStreamEventTriggers(t, ctx, conn))
+			assertFunctionNotExists(t, ctx, conn, "pgstream", "emit_ddl")
+			assertFunctionNotExists(t, ctx, conn, "pgstream", "is_system_schema")
+			assertObjectNotExists(t, ctx, conn, "table", "pgstream", "schema_migrations_core")
+		})
+	}
+}
+
+// setupFailedCoreMigration2 leaves the database as a failed core migration 2
+// does: the version table records version 2 as dirty, and the database has
+// only the objects of migration 1, since the failed migration rolled back.
+func setupFailedCoreMigration2(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+	t.Helper()
+
+	require.NoError(t, Init(ctx, &InitConfig{PostgresURL: testPGURL, MigrationsOnly: true}))
+
+	statements := []string{
+		"DROP EVENT TRIGGER pgstream_emit_ddl_drop",
+		"DROP EVENT TRIGGER pgstream_emit_ddl_command_end",
+		"DROP FUNCTION pgstream.emit_ddl()",
+		"DROP FUNCTION pgstream.get_table_metadata",
+		"UPDATE pgstream.schema_migrations_core SET version = 2, dirty = true",
+	}
+	for _, stmt := range statements {
+		_, err := conn.Exec(ctx, stmt)
+		require.NoError(t, err)
+	}
+}
+
+func assertMigrationVersion(t *testing.T, ctx context.Context, conn *pgx.Conn, table string, wantVersion int64, wantDirty bool) {
+	t.Helper()
+
+	var version int64
+	var dirty bool
+	err := conn.QueryRow(ctx, fmt.Sprintf("SELECT version, dirty FROM pgstream.%s", table)).Scan(&version, &dirty)
+	require.NoError(t, err)
+	require.Equal(t, wantVersion, version)
+	require.Equal(t, wantDirty, dirty)
+}
+
+func schemaExists(t *testing.T, ctx context.Context, conn *pgx.Conn, schema string) bool {
+	t.Helper()
+
+	var exists bool
+	err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)`, schema).Scan(&exists)
+	require.NoError(t, err)
+	return exists
+}
+
+func countPGStreamEventTriggers(t *testing.T, ctx context.Context, conn *pgx.Conn) int {
+	t.Helper()
+
+	var count int
+	err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_event_trigger WHERE evtname LIKE 'pgstream%'`).Scan(&count)
+	require.NoError(t, err)
+	return count
+}
+
+func assertFunctionNotExists(t *testing.T, ctx context.Context, conn *pgx.Conn, schema, name string) {
+	t.Helper()
+
+	var exists bool
+	err := conn.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2)`,
+		schema, name).Scan(&exists)
+	require.NoError(t, err)
+	require.False(t, exists, "function %s.%s should not exist", schema, name)
 }
 
 // setupV09xState creates the database objects that v0.9.x would have created.
