@@ -701,6 +701,13 @@ func isArray(colType string) bool {
 // only if they are not already valid JSON (e.g. JSON scalar strings like
 // "FIRST" from pgx rows.Values()), to avoid double-encoding pre-built JSON
 // documents passed as strings (e.g. from the schemalog snapshot generator).
+// QueryArgValue adapts a wal column value of the given type into a query
+// argument that pgx can encode, the same way the postgres writer adapts the
+// values of the INSERT and UPDATE queries it runs.
+func QueryArgValue(colType string, val any) any {
+	return getTypedRangeValue(colType, serializeJSONBValue(colType, val))
+}
+
 func serializeJSONBValue(colType string, val any) any {
 	if (colType == "jsonb" || colType == "json") && val != nil {
 		switch v := val.(type) {

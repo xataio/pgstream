@@ -212,6 +212,50 @@ pgstream snapshot --config config.env
 - `cpu.prof` - CPU profiling data for performance analysis
 - `mem.prof` - Memory allocation profiling data
 
+### anonymize
+
+⚠️ This command is experimental.
+
+Anonymize applies transformation rules to rows that are already in a PostgreSQL target.
+
+```bash
+pgstream anonymize --config <config-file> --columns <schema.table.column> [flags]
+```
+
+**Description:**
+Use the `anonymize` command when you add a transformation rule for a column after pgstream copied the column to the target. The command does not snapshot the database again. It:
+
+- Reads the rows of each table from the target, in primary key order, in batches
+- Transforms the values of the given columns with the rules in the configuration file
+- Writes the transformed values back to the same rows of the target
+- Records its progress in the `pgstream.anonymize_progress` table of the target, in the same transaction as each batch
+
+The tables, columns and indexes of the target stay available while the command runs.
+
+**Prerequisites:**
+
+- The target must be PostgreSQL
+- Each column must have a transformation rule in the configuration file
+- Each table must have a primary key
+- pgstream must be stopped. The command takes the target write lock in exclusive mode, and makes sure that the replication slot is not in use. See [Anonymizing existing rows](transformers.md#anonymizing-existing-rows)
+
+**Flags:**
+
+- `--columns` - List of columns to anonymize, in the format `<schema>.<table>.<column>`. If the schema is not specified, the public schema is used. Each column must have a transformation rule in the configuration
+- `--batch-size` - Number of rows to read, transform and write in each transaction. The default is 1000
+- `--skip-replication-check` - Do not check that the replication slot is not in use. Use only when you are sure that pgstream is stopped
+
+**Examples:**
+
+```bash
+# Anonymize the email column of the users table with the rule in the configuration file
+pgstream anonymize --config config.yaml --columns public.users.email
+# Anonymize more than one column
+pgstream anonymize --config config.yaml --columns public.users.email,public.users.phone,public.orders.address
+```
+
+For the complete procedure, see [Anonymizing existing rows](transformers.md#anonymizing-existing-rows).
+
 ### status
 
 Checks the status of pgstream initialisation and provided configuration.
@@ -359,6 +403,7 @@ The `destroy` command cleans up all resources created by `pgstream init`:
 - `--with-injector` - Whether to also destroy the injector related database objects
 - `--migrations-only` - Whether to only revert the database migrations without dropping the replication slot
 - `--slot-only` - Whether to only drop the replication slot, leaving the pgstream schema and migrations in place
+- `--force` - Whether to revert the database migrations even when a previous migration run did not complete and left them in a dirty state
 
 **Examples:**
 
@@ -368,11 +413,14 @@ pgstream destroy -c config.yaml
 pgstream destroy -c config.env
 pgstream destroy -c config.yaml --migrations-only
 pgstream destroy --postgres-url <postgres-url> --slot-only
+pgstream destroy -c config.yaml --force
 ```
 
 **Note:** The `--migrations-only` flag reverts only the database migrations (removing the pgstream schema, tables, functions, and triggers) without dropping the pgstream schema (with any tables that it might contain, such as the snapshot recorder), or dropping the replication slot. This is useful for minimal downtime migrations where you want to preserve the replication slot position.
 
 **Note:** The `--slot-only` flag is the complement: it drops only the replication slot and leaves the pgstream schema and the `emit_ddl` event trigger in place. Use it to remove a slot that is no longer consumed — an unused logical slot pins WAL indefinitely — without disturbing DDL replication for anything still streaming. The two flags are mutually exclusive.
+
+**Note:** The `--force` flag recovers from a failed migration. When a migration fails, for example because the database role does not have the necessary privileges, pgstream records the migration version as dirty. Then `destroy` stops with the error `dirty migration version`. With `--force`, `destroy` clears the dirty state and reverts all the migrations. It does not try to find the migration that failed. Use `--force` together with `--migrations-only` or without it. You cannot use `--force` with `--slot-only`, because `--slot-only` does not revert migrations.
 
 **⚠️ Important Notes:**
 
