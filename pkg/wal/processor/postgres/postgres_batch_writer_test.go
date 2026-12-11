@@ -1277,3 +1277,32 @@ func TestBatchWriter_execQueries_isolation(t *testing.T) {
 		require.NotErrorIs(t, err, batchErr)
 	})
 }
+
+// A query the writer would drop must reach it: the retrier wraps every
+// transaction the writer runs, and its default policy has no bound, so an
+// error it retries is one the writer never gets to drop. That held
+// replication for days on a statement postgres would never accept.
+func TestBatchWriter_droppableErrorsAreNotRetried(t *testing.T) {
+	t.Parallel()
+
+	w := &BatchWriter{}
+	droppable := []error{
+		&pglib.ErrRelationDoesNotExist{},
+		&pglib.ErrConstraintViolation{},
+		&pglib.ErrSyntaxError{},
+		&pglib.ErrDataException{},
+		&pglib.ErrRelationAlreadyExists{},
+		&pglib.ErrPreconditionFailed{},
+		&pglib.ErrFeatureNotSupported{},
+		&pglib.ErrValueEncoding{},
+	}
+	for _, err := range droppable {
+		t.Run(fmt.Sprintf("%T", err), func(t *testing.T) {
+			t.Parallel()
+
+			require.False(t, w.isInternalError(err), "the writer no longer drops this error; remove it from this list")
+			require.False(t, retrier.IsRetriableError(err))
+			require.False(t, retrier.IsRetriableError(fmt.Errorf("batch query 0: %w", err)))
+		})
+	}
+}
