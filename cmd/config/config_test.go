@@ -3,6 +3,8 @@
 package config
 
 import (
+	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -82,4 +84,19 @@ func TestApplyPostgresBulkBatchDefaults(t *testing.T) {
 			require.Equal(t, defaultPostgresBulkBatchTimeout, cfg.BatchTimeout)
 		})
 	}
+}
+
+func TestLoadFileDoesNotWriteConfigNoticeToStdout(t *testing.T) {
+	readStdout, writeStdout, err := os.Pipe()
+	require.NoError(t, err)
+	originalStdout := os.Stdout
+	os.Stdout = writeStdout
+	defer func() { os.Stdout = originalStdout }()
+
+	require.NoError(t, LoadFile("test/test_config.yaml"))
+	require.NoError(t, writeStdout.Close())
+
+	stdout, err := io.ReadAll(readStdout)
+	require.NoError(t, err)
+	require.Empty(t, stdout)
 }

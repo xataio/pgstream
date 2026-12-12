@@ -257,68 +257,17 @@ func addProcessorModifiers(ctx context.Context, config *Config, logger loglib.Lo
 
 	if config.Processor.Transformer != nil {
 		logger.Info("adding transformation layer to processor...")
-		builderOpts := []builder.Option{}
-		if instrumentation.IsEnabled() {
-			builderOpts = append(builderOpts, builder.WithInstrumentation(instrumentation))
-		}
-		transformerBuilder := builder.NewTransformerBuilder(builderOpts...)
-
-		opts := []transformer.Option{transformer.WithLogger(logger)}
-		if config.TransformerConfigLoader != nil {
-			opts = append(opts, transformer.WithConfigLoader(config.TransformerConfigLoader))
-		}
-		// if a source pg url is provided, use it to validate the transformer
-		pgURL := config.SourcePostgresURL()
-		if pgURL != "" {
-			var parser transformer.ParseFn
-			parserOpts := []transformer.ParserOption{transformer.WithParserLogger(logger)}
-			// only a postgres target enforces the source's unique indexes
-			if config.Processor.Postgres != nil {
-				parserOpts = append(parserOpts, transformer.WithUniquenessEnforcement())
-			}
-			pgParser, err := transformer.NewPostgresTransformerParser(ctx, pgURL, transformerBuilder, config.RequiredTables(), parserOpts...)
-			if err != nil {
-				return nil, nil, fmt.Errorf("creating transformer validator: %w", err)
-			}
-			closerAgg.addCloserFn(pgParser.Close)
-			// warnings only reach the caller here
-			parser = func(ctx context.Context, rules transformer.Rules) (*transformer.TransformerMap, error) {
-				transformerMap, err := pgParser.ParseAndValidate(ctx, rules)
-				for _, warning := range pgParser.Warnings() {
-					logger.Warn(nil, warning)
-				}
-				return transformerMap, err
-			}
-
-			// wrap the parser to add inferred rules if enabled. This requires a
-			// live connection to the source db and will query the security
-			// labels to build the rules. This is only supported for postgres
-			// sources
-			if config.Processor.Transformer.InferFromSecurityLabels {
-				logger.Info("inferring transformation rules from postgres anon security labels...")
-				anonRuleParser, err := transformer.NewAnonRuleParser(ctx, pgURL, config.Processor.Transformer.DumpInferredRules, logger, parser)
-				if err != nil {
-					return nil, nil, fmt.Errorf("creating anon rule parser: %w", err)
-				}
-				closerAgg.addCloserFn(anonRuleParser.Close)
-				parser = anonRuleParser.ParseAndValidate
-			}
-
-			opts = append(opts, transformer.WithParser(parser))
-		}
-		var reloader transformerReloader
 		if err := chain.apply(modifierTransformer, func(p processor.Processor) (processor.Processor, error) {
-			tr, err := transformer.New(ctx, config.Processor.Transformer, p, transformerBuilder, opts...)
+			tr, err := newTransformerLayer(ctx, config, logger, p, instrumentation, closerAgg)
 			if err != nil {
 				return nil, err
 			}
-			reloader = tr
+			chain.transformerReloader = tr
 			return tr, nil
 		}); err != nil {
 			logger.Error(err, "creating transformer layer")
 			return nil, nil, err
 		}
-		chain.transformerReloader = reloader
 	}
 
 	if config.Processor.Injector != nil {
@@ -354,6 +303,63 @@ func addProcessorModifiers(ctx context.Context, config *Config, logger loglib.Lo
 	}
 
 	return chain, closerAgg.close, nil
+}
+
+// newTransformerLayer wraps the processor with the transformer layer that the
+// configured transformation rules describe. When a source postgres URL is
+// configured, the rules are validated against the source. The closers of any
+// resource the layer opens are added to closerAgg.
+func newTransformerLayer(ctx context.Context, config *Config, logger loglib.Logger, p processor.Processor, instrumentation *otel.Instrumentation, closerAgg *closerAggregator) (*transformer.Transformer, error) {
+	builderOpts := []builder.Option{}
+	if instrumentation.IsEnabled() {
+		builderOpts = append(builderOpts, builder.WithInstrumentation(instrumentation))
+	}
+	transformerBuilder := builder.NewTransformerBuilder(builderOpts...)
+
+	opts := []transformer.Option{transformer.WithLogger(logger)}
+	if config.TransformerConfigLoader != nil {
+		opts = append(opts, transformer.WithConfigLoader(config.TransformerConfigLoader))
+	}
+	// if a source pg url is provided, use it to validate the transformer
+	pgURL := config.SourcePostgresURL()
+	if pgURL != "" {
+		var parser transformer.ParseFn
+		parserOpts := []transformer.ParserOption{transformer.WithParserLogger(logger)}
+		// only a postgres target enforces the source's unique indexes
+		if config.Processor.Postgres != nil {
+			parserOpts = append(parserOpts, transformer.WithUniquenessEnforcement())
+		}
+		pgParser, err := transformer.NewPostgresTransformerParser(ctx, pgURL, transformerBuilder, config.RequiredTables(), parserOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("creating transformer validator: %w", err)
+		}
+		closerAgg.addCloserFn(pgParser.Close)
+		// warnings only reach the caller here
+		parser = func(ctx context.Context, rules transformer.Rules) (*transformer.TransformerMap, error) {
+			transformerMap, err := pgParser.ParseAndValidate(ctx, rules)
+			for _, warning := range pgParser.Warnings() {
+				logger.Warn(nil, warning)
+			}
+			return transformerMap, err
+		}
+
+		// wrap the parser to add inferred rules if enabled. This requires a
+		// live connection to the source db and will query the security
+		// labels to build the rules. This is only supported for postgres
+		// sources
+		if config.Processor.Transformer.InferFromSecurityLabels {
+			logger.Info("inferring transformation rules from postgres anon security labels...")
+			anonRuleParser, err := transformer.NewAnonRuleParser(ctx, pgURL, config.Processor.Transformer.DumpInferredRules, logger, parser)
+			if err != nil {
+				return nil, fmt.Errorf("creating anon rule parser: %w", err)
+			}
+			closerAgg.addCloserFn(anonRuleParser.Close)
+			parser = anonRuleParser.ParseAndValidate
+		}
+
+		opts = append(opts, transformer.WithParser(parser))
+	}
+	return transformer.New(ctx, config.Processor.Transformer, p, transformerBuilder, opts...)
 }
 
 type closerAggregator struct {

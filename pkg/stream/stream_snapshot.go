@@ -31,6 +31,14 @@ func Snapshot(ctx context.Context, logger loglib.Logger, config *Config, instrum
 		return fmt.Errorf("registering pipeline phase metric: %w", err)
 	}
 
+	// hold the target write lock, so that the snapshot does not start while
+	// pgstream anonymize runs on the target
+	ctx, releaseTargetLock, err := holdTargetWriteLock(ctx, logger, config)
+	if err != nil {
+		return err
+	}
+	defer releaseTargetLock()
+
 	eg, ctx := errgroup.WithContext(ctx)
 
 	// Processor
@@ -63,10 +71,14 @@ func Snapshot(ctx context.Context, logger loglib.Logger, config *Config, instrum
 		return listener.Listen(ctx)
 	})
 
-	if err := eg.Wait(); err != nil {
-		if !errors.Is(err, context.Canceled) {
-			return err
-		}
+	waitErr := eg.Wait()
+	// a lost target write lock cancels the pipeline, so it is the error to
+	// report
+	if err := releaseTargetLock(); err != nil {
+		return err
+	}
+	if waitErr != nil && !errors.Is(waitErr, context.Canceled) {
+		return waitErr
 	}
 
 	return nil

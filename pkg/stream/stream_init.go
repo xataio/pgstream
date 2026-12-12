@@ -27,6 +27,9 @@ type InitConfig struct {
 	MigrationsOnly            bool
 	SlotOnly                  bool
 	Upgrade                   bool
+	// Force lets Destroy revert migrations whose state is dirty after a failed
+	// migration run. Init ignores it.
+	Force bool
 	// PhaseTracker is optional runtime state for stream.Run; Init/Destroy ignore it.
 	PhaseTracker *phase.Tracker
 	// TransformerConfigLoader and TransformerReloadRequests are optional
@@ -35,7 +38,8 @@ type InitConfig struct {
 	TransformerReloadRequests <-chan struct{}
 	// Logger is optional. Init uses it to report progress that would otherwise
 	// be invisible, such as a replication slot creation that is blocked rather
-	// than slow. Defaults to a no-op logger.
+	// than slow, and Destroy uses it to report forced dirty migrations. Defaults
+	// to a no-op logger.
 	Logger loglib.Logger
 }
 
@@ -63,6 +67,13 @@ func WithSlotOnly() InitOption {
 func WithUpgrade() InitOption {
 	return func(cfg *InitConfig) {
 		cfg.Upgrade = true
+	}
+}
+
+// WithForce makes Destroy revert the migrations even when their state is dirty.
+func WithForce() InitOption {
+	return func(cfg *InitConfig) {
+		cfg.Force = true
 	}
 }
 
@@ -100,6 +111,8 @@ var (
 	// upgrade only cleans up v0.9.x schema state, which slot-only skips
 	// entirely, so accepting both would silently drop the upgrade
 	errUpgradeAndSlotOnly = errors.New("upgrade and slot-only are mutually exclusive")
+	// force only applies to the migrations, which slot-only skips
+	errForceAndSlotOnly = errors.New("force and slot-only are mutually exclusive")
 )
 
 // validateRestrictions rejects flag combinations that select disjoint halves of
@@ -110,6 +123,9 @@ func (c *InitConfig) validateRestrictions() error {
 	}
 	if c.Upgrade && c.SlotOnly {
 		return errUpgradeAndSlotOnly
+	}
+	if c.Force && c.SlotOnly {
+		return errForceAndSlotOnly
 	}
 	return nil
 }
@@ -267,7 +283,20 @@ func Destroy(ctx context.Context, config *InitConfig) error {
 		return fmt.Errorf("error creating postgres migrator: %w", err)
 	}
 
+	if config.Force {
+		forced, err := migrator.ForceDirtyToLatest()
+		if err != nil {
+			return fmt.Errorf("failed to clear dirty pgstream migrations: %w", err)
+		}
+		for _, table := range forced {
+			loglib.NewLogger(config.Logger).Warn(nil, "reverting dirty pgstream migrations", loglib.Fields{"migrations_table": table})
+		}
+	}
+
 	if err := migrator.Down(); err != nil && !errors.Is(err, migratorlib.ErrNoChange) {
+		if errors.Is(err, migratorlib.ErrDirty) {
+			return fmt.Errorf("failed to revert internal pgstream migrations: %w: a previous migration run did not complete, run destroy with --force to revert them anyway", err)
+		}
 		return fmt.Errorf("failed to revert internal pgstream migrations: %w", err)
 	}
 
