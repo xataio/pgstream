@@ -1640,16 +1640,40 @@ Validation mode can be set to `strict` or `relaxed` for all tables at once. Or i
 
 #### Rules for columns and tables that do not exist yet
 
-A rule can name a column or a table that does not exist on the source. pgstream keeps the rule and logs a warning at startup. The rule applies when a schema change adds the column or creates the table. Use this to add the rule before you apply a migration. Then no value of the new column reaches the target untransformed.
+A rule can name a column or a table that does not exist on the source. pgstream keeps the rule and logs a warning at startup or when reloading the rules. The rule applies when a schema change adds the column or creates the table. Use this to add the rule before you apply a migration. Then no value of the new column reaches the target untransformed.
 
 In strict validation mode, a schema change that adds a column or a table stops the pipeline when the rules do not cover it. A rule that you add before the migration covers the new column. For a new table, the rules must cover all of its columns.
 
 A rule for a column or a table that was dropped also gives a warning, not an error. Remove the rule when it is no longer necessary.
 
-When the column does not exist, pgstream cannot read its type. These limits apply until the next start, when the column exists and pgstream validates the rule fully:
+When the column does not exist, pgstream cannot read its type. These limits apply until pgstream validates the rules again after the column exists, either at startup or when you reload changed rules:
 
 - pgstream does not check that the transformer supports the column type. If the transformer cannot transform a value, the `on_error` setting applies.
 - pgstream does not check unique indexes on the column.
-- `array_options` is not supported. A rule with `array_options` for a column that does not exist stops the startup.
+- `array_options` is not supported. A rule with `array_options` for a column that does not exist prevents startup or causes pgstream to reject the reload.
+
+### Reloading transformation rules
+
+In replication mode, pgstream can reload the transformation rules without restarting. Send `SIGHUP` to the running process:
+
+```sh
+kill -HUP <pgstream-pid>
+```
+
+The rules are read from the same source used at startup: the inline `modifiers.transformations` configuration in a YAML file, or the file named by `PGSTREAM_TRANSFORMER_RULES_FILE`. The reload is not periodic and is not triggered by schema changes. Publish the updated file and send `SIGHUP`.
+
+Before a reload is installed, the complete candidate is parsed and, when a source Postgres connection is available, validated against the source schema. If loading, validation, or transformer construction fails, the running rules stay active and the error is logged. Validation modes can change together with the rules, as long as the complete candidate is valid; their defaults are unchanged.
+
+Only the transformation layer used for replication is reloaded. The standalone `snapshot` command and an initial snapshot keep the rules they started with. `SIGHUP` also reloads the log level, and an invalid log level does not prevent the transformation reload.
+
+These settings are fixed for the lifetime of the process and must not change in a reloaded file:
+
+- `infer_from_security_labels`
+- `dump_inferred_rules`
+- `on_error`
+
+Reload applies to subsequently processed events, not to rows already written to the target. If the previous transformers cannot be closed after a successful reload, the new rules remain active and the cleanup error is logged; the process may need a restart to release the remaining resources.
+
+For a migration that adds a column or table, add the rules and send `SIGHUP` before applying the migration. The reload runs asynchronously, so wait until the new rules are active before applying the DDL. Sending `SIGHUP` with unchanged rules does not trigger validation again.
 
 For details on how to use and configure the transformer, check the [transformer tutorial](tutorials/postgres_transformer.md).
