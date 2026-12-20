@@ -8,6 +8,11 @@ import (
 	"fmt"
 )
 
+// TransformerBuilder constructs nested transformers from their configuration.
+type TransformerBuilder interface {
+	New(*Config) (Transformer, error)
+}
+
 type Transformer interface {
 	Transform(context.Context, Value) (any, error)
 	IsDynamic() bool

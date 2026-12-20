@@ -204,7 +204,7 @@ var TransformersMap = map[transformers.TransformerType]struct {
 
 func (b *TransformerBuilder) New(cfg *transformers.Config) (t transformers.Transformer, err error) {
 	defer func() {
-		if b.instrumentation != nil {
+		if err == nil && b.instrumentation != nil {
 			t, err = instrumentation.NewTransformer(t, b.instrumentation)
 		}
 	}()
@@ -221,6 +221,9 @@ func (b *TransformerBuilder) New(cfg *transformers.Config) (t transformers.Trans
 
 	if err := transformers.ValidateParameters(cfg.Parameters, paramNames); err != nil {
 		return nil, err
+	}
+	if cfg.Name == transformers.Template {
+		return transformers.NewTemplateTransformer(cfg.Parameters, transformers.WithTransformerBuilder(b))
 	}
 	return transformer.BuildFn(cfg)
 }

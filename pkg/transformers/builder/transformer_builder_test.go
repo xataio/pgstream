@@ -58,3 +58,36 @@ func TestTransformerBuilder_New(t *testing.T) {
 		})
 	}
 }
+
+func TestTemplateCallsEmail(t *testing.T) {
+	tmpl, err := NewTransformerBuilder().New(&transformers.Config{
+		Name: transformers.Template,
+		Parameters: transformers.ParameterValues{
+			"template": `{{ $email := .GetValue -}}
+				{{ column_transformer (dict "name" "email"
+					"parameters" (dict "replacement_domain" "@foobar.example.invalid")
+					"value" $email) }}`,
+		},
+	})
+	require.NoError(t, err)
+	defer tmpl.Close()
+	got, err := tmpl.Transform(t.Context(), transformers.NewValue("user@example.org", "text", nil))
+	require.NoError(t, err)
+	require.Regexp(t, `^[^@]+@foobar\.example\.invalid$`, got)
+}
+
+func TestTemplateNesting(t *testing.T) {
+	const source = `{{ column_transformer (dict "name" "template" "parameters" (dict "template" .GetValue)) }}`
+	tmpl, err := NewTransformerBuilder().New(&transformers.Config{
+		Name:       transformers.Template,
+		Parameters: transformers.ParameterValues{"template": source},
+	})
+	require.NoError(t, err)
+	defer tmpl.Close()
+	got, err := tmpl.Transform(t.Context(), transformers.NewValue(`{{ call_transformer (dict "name" "email" "value" "a@b.org") }}`, "text", nil))
+	require.NoError(t, err)
+	require.Contains(t, got, "@example.com")
+
+	_, err = tmpl.Transform(t.Context(), transformers.NewValue(source, "text", nil))
+	require.ErrorContains(t, err, "nesting depth")
+}
