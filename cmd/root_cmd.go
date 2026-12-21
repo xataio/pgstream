@@ -83,13 +83,21 @@ func Prepare() *cobra.Command {
 	destroyCmd.Flags().Bool("with-injector", false, "Whether to also destroy the injector related database objects")
 	destroyCmd.Flags().Bool("migrations-only", false, "Whether to only revert the database migrations")
 	destroyCmd.Flags().Bool("slot-only", false, "Whether to only drop the replication slot, leaving the pgstream schema and migrations in place")
+	destroyCmd.Flags().Bool("force", false, "Whether to revert the database migrations even when a previous migration run did not complete and left them in a dirty state")
 	destroyCmd.MarkFlagsMutuallyExclusive("migrations-only", "slot-only")
+	destroyCmd.MarkFlagsMutuallyExclusive("force", "slot-only")
 
 	// tear down cmd
 	tearDownCmd.Flags().String("postgres-url", "", "Source postgres URL where pgstream tear down will be run")
 	tearDownCmd.Flags().String("replication-slot", "", "Name of the postgres replication slot to be deleted by pgstream from the source url")
 	tearDownCmd.Flags().Bool("with-injector", false, "Whether to also tear down the injector related database objects")
 	tearDownCmd.Flags().Bool("migrations-only", false, "Whether to only revert the database migrations")
+
+	// anonymize cmd
+	anonymizeCmd.Flags().StringSlice("columns", nil, "List of columns to anonymize, in the format <schema>.<table>.<column>. If the schema is not specified, the public schema is used. Each column must have a transformation rule in the configuration")
+	anonymizeCmd.Flags().Uint("batch-size", 1000, "Number of rows to read, transform and write in each transaction")
+	anonymizeCmd.Flags().Bool("skip-replication-check", false, "Do not check that the replication slot is not in use. Use only when you are sure that pgstream is stopped")
+	anonymizeCmd.MarkFlagRequired("columns")
 
 	// snapshot cmd
 	snapshotCmd.Flags().String("postgres-url", "", "Source postgres database to perform the snapshot from")
@@ -150,6 +158,7 @@ func Prepare() *cobra.Command {
 	rootCmd.AddCommand(statusCmd)
 	rootCmd.AddCommand(validateCmd)
 	rootCmd.AddCommand(withExperimental(checkCmd))
+	rootCmd.AddCommand(withExperimental(anonymizeCmd))
 	return rootCmd
 }
 

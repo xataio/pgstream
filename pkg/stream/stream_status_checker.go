@@ -46,6 +46,7 @@ const (
 	noMigrationsTableErrMsg    = "pgstream schema migrations table does not exist in the configured postgres database"
 	sourceNotProvided          = "source not provided"
 	sourcePostgresNotReachable = "source postgres not reachable"
+	dirtyMigrationHint         = "a previous migration run did not complete, run destroy with --force to revert the migrations"
 )
 
 func NewStatusChecker() *StatusChecker {
@@ -269,7 +270,7 @@ func (s *StatusChecker) validateMigrationStatus(cfg *InitConfig) ([]MigrationSta
 			errs = append(errs, fmt.Sprintf("migration version (%d) does not match the number of migration files (%d) for table %s", status.Version, status.ExpectedMigrationCount, status.TableName))
 		}
 		if status.Dirty {
-			errs = append(errs, fmt.Sprintf("migration version %d is dirty for table %s", status.Version, status.TableName))
+			errs = append(errs, fmt.Sprintf("migration version %d is dirty for table %s: %s", status.Version, status.TableName, dirtyMigrationHint))
 		}
 
 		migrationStatusResponseList = append(migrationStatusResponseList, MigrationStatus{

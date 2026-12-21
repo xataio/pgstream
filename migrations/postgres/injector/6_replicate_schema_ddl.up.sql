@@ -1,7 +1,10 @@
--- Emit DDL events for triggers.
--- Triggers do not live in a schema of their own, so schema_name is NULL for them in
--- pg_event_trigger_ddl_commands() and pg_event_trigger_dropped_objects(), and CREATE/DROP
--- TRIGGER were skipped. Use the schema of the table the trigger belongs to instead.
+-- Emit DDL for schemas (CREATE SCHEMA, ALTER SCHEMA, DROP SCHEMA).
+-- For a schema object, pg_event_trigger_ddl_commands() and
+-- pg_event_trigger_dropped_objects() report a NULL schema_name, because a
+-- schema does not belong to another schema. The previous version used that
+-- column to name the affected schema, so it skipped these commands. The DDL
+-- that followed in the new schema then failed on the target.
+-- Solution: when the object is a schema, use the name of the schema itself.
 
 CREATE OR REPLACE FUNCTION pgstream.emit_ddl() RETURNS event_trigger
     LANGUAGE plpgsql
@@ -34,7 +37,9 @@ BEGIN
         END IF;
 
         -- For DROP events, get schema name and collect all dropped objects
-        SELECT COALESCE(schema_name, CASE WHEN object_type = 'trigger' THEN address_names[1] END) INTO rec_schema_name
+        -- A dropped schema has no schema_name, so use its own name
+        SELECT COALESCE(schema_name, CASE WHEN object_type = 'schema' THEN object_name END)
+        INTO rec_schema_name
         FROM pg_event_trigger_dropped_objects()
         LIMIT 1;
 
@@ -54,7 +59,9 @@ BEGIN
         INTO affected_objects
         FROM (
             SELECT DISTINCT ON (object_type, object_identity)
-                object_type, object_identity, COALESCE(schema_name, CASE WHEN object_type = 'trigger' THEN address_names[1] END) AS schema_name, objid, original
+                object_type, object_identity,
+                COALESCE(schema_name, CASE WHEN object_type = 'schema' THEN object_name END) AS schema_name,
+                objid, original
             FROM pg_event_trigger_dropped_objects()
             WHERE original = true  -- Only objects explicitly named in DROP command
         ) dropped
@@ -76,7 +83,12 @@ BEGIN
 
     ELSIF tg_event = 'ddl_command_end' THEN
         -- For CREATE/ALTER events, get schema name and collect all created/altered objects
-        SELECT COALESCE(schema_name, CASE WHEN object_type = 'trigger' THEN (pg_identify_object_as_address(classid, objid, objsubid)).object_names[1] END) INTO rec_schema_name
+        -- A schema has no schema_name, so use its own name. The schema still
+        -- exists at ddl_command_end, so look it up by oid to get the
+        -- unquoted name.
+        SELECT COALESCE(schema_name, CASE WHEN object_type = 'schema' THEN
+            (SELECT n.nspname FROM pg_namespace n WHERE n.oid = objid) END)
+        INTO rec_schema_name
         FROM pg_event_trigger_ddl_commands()
         LIMIT 1;
 
@@ -105,7 +117,10 @@ BEGIN
         INTO affected_objects
         FROM (
             SELECT DISTINCT ON (object_type, object_identity)
-                object_type, object_identity, COALESCE(schema_name, CASE WHEN object_type = 'trigger' THEN (pg_identify_object_as_address(classid, objid, objsubid)).object_names[1] END) AS schema_name, objid, in_extension
+                object_type, object_identity,
+                COALESCE(schema_name, CASE WHEN object_type = 'schema' THEN
+                    (SELECT n.nspname FROM pg_namespace n WHERE n.oid = objid) END) AS schema_name,
+                objid, in_extension
             FROM pg_event_trigger_ddl_commands()
         ) cmd
         LEFT JOIN pgstream.table_ids ON cmd.objid = table_ids.oid AND cmd.object_type IN ('table', 'table column')

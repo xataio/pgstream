@@ -34,7 +34,9 @@ BEGIN
         END IF;
 
         -- For DROP events, get schema name and collect all dropped objects
-        SELECT COALESCE(schema_name, CASE WHEN object_type = 'trigger' THEN address_names[1] END) INTO rec_schema_name
+        -- A dropped schema has no schema_name, so use its own name
+        SELECT COALESCE(schema_name, CASE WHEN object_type = 'schema' THEN object_name WHEN object_type = 'trigger' THEN address_names[1] END)
+        INTO rec_schema_name
         FROM pg_event_trigger_dropped_objects()
         LIMIT 1;
 
@@ -52,7 +54,9 @@ BEGIN
         INTO affected_objects
         FROM (
             SELECT DISTINCT ON (object_type, object_identity)
-                object_type, object_identity, COALESCE(schema_name, CASE WHEN object_type = 'trigger' THEN address_names[1] END) AS schema_name, objid, original
+                object_type, object_identity,
+                COALESCE(schema_name, CASE WHEN object_type = 'schema' THEN object_name WHEN object_type = 'trigger' THEN address_names[1] END) AS schema_name,
+                objid, original
             FROM pg_event_trigger_dropped_objects()
             WHERE original = true  -- Only objects explicitly named in DROP command
         ) dropped
@@ -63,7 +67,14 @@ BEGIN
 
     ELSIF tg_event = 'ddl_command_end' THEN
         -- For CREATE/ALTER events, get schema name and collect all created/altered objects
-        SELECT COALESCE(schema_name, CASE WHEN object_type = 'trigger' THEN (pg_identify_object_as_address(classid, objid, objsubid)).object_names[1] END) INTO rec_schema_name
+        -- A schema has no schema_name, so use its own name. The schema still
+        -- exists at ddl_command_end, so look it up by oid to get the
+        -- unquoted name.
+        SELECT COALESCE(schema_name, CASE WHEN object_type = 'schema' THEN
+            (SELECT n.nspname FROM pg_namespace n WHERE n.oid = objid)
+        WHEN object_type = 'trigger' THEN
+            (pg_identify_object_as_address(classid, objid, objsubid)).object_names[1] END)
+        INTO rec_schema_name
         FROM pg_event_trigger_ddl_commands()
         LIMIT 1;
 
@@ -84,7 +95,12 @@ BEGIN
         INTO affected_objects
         FROM (
             SELECT DISTINCT ON (object_type, object_identity)
-                object_type, object_identity, COALESCE(schema_name, CASE WHEN object_type = 'trigger' THEN (pg_identify_object_as_address(classid, objid, objsubid)).object_names[1] END) AS schema_name, objid, in_extension
+                object_type, object_identity,
+                COALESCE(schema_name, CASE WHEN object_type = 'schema' THEN
+                    (SELECT n.nspname FROM pg_namespace n WHERE n.oid = objid)
+                WHEN object_type = 'trigger' THEN
+                    (pg_identify_object_as_address(classid, objid, objsubid)).object_names[1] END) AS schema_name,
+                objid, in_extension
             FROM pg_event_trigger_ddl_commands()
         ) cmd
         WHERE cmd.schema_name NOT IN ('pg_toast', 'pg_catalog', 'information_schema')

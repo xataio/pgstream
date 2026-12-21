@@ -34,7 +34,7 @@ func (p *transformerParser) parse(_ context.Context, rules Rules) (*TransformerM
 			}
 
 			cfg := transformerRulesToConfig(transformerRules)
-			if cfg.Name == "" || cfg.Name == "noop" {
+			if isNoopRule(cfg) {
 				transformerMap.AddNoopTransformer(table.Schema, table.Table, colName)
 				continue
 			}
@@ -69,4 +69,10 @@ func transformerRulesToConfig(rules TransformerRules) *transformers.Config {
 		Parameters:        rules.Parameters,
 		DynamicParameters: rules.DynamicParameters,
 	}
+}
+
+// isNoopRule reports whether a rule leaves the column value as it is: a rule
+// with no transformer name, or with the noop transformer.
+func isNoopRule(cfg *transformers.Config) bool {
+	return cfg.Name == "" || cfg.Name == "noop"
 }

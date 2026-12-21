@@ -364,7 +364,7 @@ func TestPostgresTransformerParser_ParseAndValidate(t *testing.T) {
 			wantErr: errors.New("table_transformers[0]: transformer 'neosync_email' specified for column 'email' in table \"public\".\"test\" does not support pg data type: unknown with OID: 1234"),
 		},
 		{
-			name: "error - column not found in table",
+			name: "ok - rule for a column not found in table is kept",
 			transformerRules: []TableRules{
 				{
 					Schema:         "public",
@@ -381,7 +381,8 @@ func TestPostgresTransformerParser_ParseAndValidate(t *testing.T) {
 				},
 			},
 			validator: testPGValidator,
-			wantErr:   fmt.Errorf("table_transformers[0]: column %s not found in table %s", "unknown_column", testSchemaTable),
+
+			wantActiveTransformersFor: []string{"unknown_column", "name"},
 		},
 		{
 			name: "error - required table not present in rules",
@@ -1639,4 +1640,191 @@ func TestPostgresTransformerParser_ParseAndValidate_enumColumns(t *testing.T) {
 			require.Len(t, seen, len(tc.wantChoices), "expected every choice to be reachable")
 		})
 	}
+}
+
+func TestPostgresTransformerParser_ParseAndValidate_missingObjects(t *testing.T) {
+	t.Parallel()
+
+	missingTableQuery := "SELECT * FROM \"public\".\"future\" LIMIT 0"
+	emptyRows := func() *pgmocks.Rows {
+		return &pgmocks.Rows{
+			CloseFn: func() {},
+			NextFn:  func(i uint) bool { return false },
+			ErrFn:   func() error { return nil },
+		}
+	}
+	newQuerier := func() *pgmocks.Querier {
+		return &pgmocks.Querier{
+			QueryFn: func(ctx context.Context, _ uint, query string, args ...any) (pglib.Rows, error) {
+				switch query {
+				case multiDimensionalColumnsQuery, uniqueIndexQuery:
+					return emptyRows(), nil
+				case "SELECT * FROM \"public\".\"test\" LIMIT 0":
+					return &pgmocks.Rows{
+						FieldDescriptionsFn: func() []pgconn.FieldDescription {
+							return []pgconn.FieldDescription{
+								{Name: "id", DataTypeOID: pgtype.Int8OID},
+								{Name: "name", DataTypeOID: pgtype.TextOID},
+							}
+						},
+						CloseFn: func() {},
+						ErrFn:   func() error { return nil },
+					}, nil
+				case missingTableQuery:
+					// the pool maps the postgres error the same way
+					return nil, pglib.MapError(&pgconn.PgError{Code: "42P01", Message: `relation "public.future" does not exist`})
+				default:
+					return nil, fmt.Errorf("unexpected query: %s", query)
+				}
+			},
+			QueryRowFn: func(ctx context.Context, dest []any, query string, args ...any) error {
+				// no column is an array or an enum
+				if strings.Contains(query, "a.typcategory = 'A'") || enumTypeQueryMatch(query) {
+					return pglib.ErrNoRows
+				}
+				return nil
+			},
+		}
+	}
+	newParser := func() *PostgresTransformerParser {
+		querier := newQuerier()
+		return &PostgresTransformerParser{
+			conn:      querier,
+			builder:   builder.NewTransformerBuilder(),
+			pgtypeMap: pglib.NewMapper(querier),
+			logger:    loglib.NewNoopLogger(),
+		}
+	}
+
+	tests := []struct {
+		name  string
+		rules []TableRules
+
+		wantActive      map[string][]string
+		wantNoop        map[string][]string
+		wantWarnings    []string
+		wantErrContains string
+	}{
+		{
+			name: "ok - rule for a column not added yet",
+			rules: []TableRules{
+				{
+					Schema:         "public",
+					Table:          "test",
+					ValidationMode: validationModeStrict,
+					ColumnRules: map[string]TransformerRules{
+						"id":           {Name: "noop"},
+						"name":         {Name: "neosync_firstname"},
+						"phone_number": {Name: "neosync_string"},
+					},
+				},
+			},
+			wantActive: map[string][]string{"test": {"name", "phone_number"}},
+			wantNoop:   map[string][]string{"test": {"id"}},
+			wantWarnings: []string{
+				`table_transformers[0]: column 'phone_number' not found in table "public"."test". The rule applies when the column is added. The column type and unique indexes are validated on the next start`,
+			},
+		},
+		{
+			name: "ok - rules for a table not created yet",
+			rules: []TableRules{
+				{
+					Schema:         "public",
+					Table:          "test",
+					ValidationMode: validationModeStrict,
+					ColumnRules: map[string]TransformerRules{
+						"id":   {Name: "noop"},
+						"name": {Name: "noop"},
+					},
+				},
+				{
+					Schema:         "public",
+					Table:          "future",
+					ValidationMode: validationModeStrict,
+					ColumnRules: map[string]TransformerRules{
+						"id":    {Name: "noop"},
+						"email": {Name: "neosync_email"},
+					},
+				},
+			},
+			wantActive: map[string][]string{"future": {"email"}},
+			wantNoop:   map[string][]string{"test": {"id", "name"}, "future": {"id"}},
+			wantWarnings: []string{
+				`table_transformers[1]: table "public"."future" not found. Its rules apply when the table is created. The column types and unique indexes are validated on the next start`,
+			},
+		},
+		{
+			name: "error - invalid transformer for a column not added yet",
+			rules: []TableRules{
+				{
+					Schema: "public",
+					Table:  "test",
+					ColumnRules: map[string]TransformerRules{
+						"phone_number": {Name: "unknown_transformer"},
+					},
+				},
+			},
+			wantErrContains: `table_transformers[0]: column 'phone_number' in table "public"."test"`,
+		},
+		{
+			name: "error - invalid transformer for a table not created yet",
+			rules: []TableRules{
+				{
+					Schema: "public",
+					Table:  "future",
+					ColumnRules: map[string]TransformerRules{
+						"email": {Name: "unknown_transformer"},
+					},
+				},
+			},
+			wantErrContains: `table_transformers[0]: column 'email' in table "public"."future"`,
+		},
+		{
+			name: "error - array options for a column not added yet",
+			rules: []TableRules{
+				{
+					Schema: "public",
+					Table:  "test",
+					ColumnRules: map[string]TransformerRules{
+						"tags": {Name: "neosync_string", ArrayOptions: &ArrayOptions{}},
+					},
+				},
+			},
+			wantErrContains: errArrayOptionsRequireColumn.Error(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			parser := newParser()
+			transformerMap, err := parser.ParseAndValidate(context.Background(), Rules{Transformers: tc.rules, ValidationMode: validationModeRelaxed})
+			if tc.wantErrContains != "" {
+				require.ErrorContains(t, err, tc.wantErrContains)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantWarnings, parser.Warnings())
+
+			for table, columns := range tc.wantActive {
+				active, found := transformerMap.GetActiveColumnTransformers("public", table)
+				require.True(t, found)
+				require.ElementsMatch(t, columns, mapKeys(active))
+			}
+			for table, columns := range tc.wantNoop {
+				noop, found := transformerMap.GetNoopColumnTransformers("public", table)
+				require.True(t, found)
+				require.ElementsMatch(t, columns, mapKeys(noop))
+			}
+		})
+	}
+}
+
+func mapKeys(m ColumnTransformers) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }

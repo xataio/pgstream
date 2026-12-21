@@ -1,4 +1,4 @@
--- Revert to the previous version, which skips triggers (schema_name is NULL for them)
+-- Revert to the previous version, which does not emit DDL for schemas.
 
 CREATE OR REPLACE FUNCTION pgstream.emit_ddl() RETURNS event_trigger
     LANGUAGE plpgsql
