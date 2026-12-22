@@ -1,7 +1,7 @@
 name: PR approval agent
 
 # Runs on pull_request_target so the job has repo secrets (the Anthropic key and
-# the xata-bot token) even for fork PRs. Safety model:
+# the app private key) even for fork PRs. Safety model:
 #   - The agent binary is BUILT from the BASE checkout, never from the PR branch,
 #     so a PR cannot alter the reviewer that judges it. The PR's code is checked
 #     out separately (into ./_pr) and only READ.
@@ -10,9 +10,9 @@ name: PR approval agent
 #   - The deterministic gate escalates any change under .github/ or
 #     tools/pr-approval-agent/, so a PR touching the agent is never auto-approved.
 #
-# Auth: reviews are posted as the xata-bot machine user via secrets.GIT_TOKEN (a
-# PAT with pull-requests:write). A real user's approving review counts toward
-# branch protection, unlike the default GITHUB_TOKEN.
+# Auth: reviews are posted as the Xata Workflow Authentication app, with a token
+# limited to pull-requests:write on this repo. Approvals from the default
+# GITHUB_TOKEN do not count toward branch protection.
 on:
   pull_request_target:
     types: [labeled, ready_for_review, synchronize]
@@ -27,7 +27,7 @@ permissions:
 
 env:
   REVIEW_LABEL: ai-review
-  REVIEW_BOT_LOGIN: xata-bot
+  REVIEW_BOT_LOGIN: xata-workflow-authentication[bot]
   REVIEW_MODEL: claude-sonnet-5
 
 jobs:
@@ -71,9 +71,19 @@ jobs:
         working-directory: tools/pr-approval-agent
         run: go build -o "$RUNNER_TEMP/pr-agent" .
 
+      - name: Create review token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.WORKFLOW_AUTH_CLIENT_ID }}
+          private-key: ${{ secrets.WORKFLOW_AUTH_PRIVATE_KEY }}
+          owner: xataio
+          repositories: pgstream
+          permission-pull-requests: write
+
       - name: Run review
         env:
-          GH_TOKEN: ${{ secrets.GIT_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           ANTHROPIC_API_KEY: ${{ secrets.REVIEW_ANTHROPIC_API_KEY }}
         run: >-
           "$RUNNER_TEMP/pr-agent"
@@ -122,9 +132,19 @@ jobs:
         working-directory: tools/pr-approval-agent
         run: go build -o "$RUNNER_TEMP/pr-agent" .
 
+      - name: Create review token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.WORKFLOW_AUTH_CLIENT_ID }}
+          private-key: ${{ secrets.WORKFLOW_AUTH_PRIVATE_KEY }}
+          owner: xataio
+          repositories: pgstream
+          permission-pull-requests: write
+
       - name: Dismiss on substantive push
         env:
-          GH_TOKEN: ${{ secrets.GIT_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: >-
           "$RUNNER_TEMP/pr-agent"
           --repo ${{ github.repository }}

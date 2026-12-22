@@ -11,8 +11,8 @@ import (
 )
 
 // Thin wrappers over the `gh` CLI. Every call uses whatever token gh/GH_TOKEN is
-// configured with; in CI that is the xata-bot PAT, so reviews are attributed to
-// xata-bot and its approvals can satisfy branch protection.
+// configured with; in CI that is an app token, so reviews are attributed to the
+// Xata Workflow Authentication app and its approvals can satisfy branch protection.
 
 const stickyMarker = "<!-- pgstream-review-agent -->"
 

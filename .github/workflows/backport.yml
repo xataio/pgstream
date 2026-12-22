@@ -22,10 +22,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Create backport token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.WORKFLOW_AUTH_CLIENT_ID }}
+          private-key: ${{ secrets.WORKFLOW_AUTH_PRIVATE_KEY }}
+          owner: xataio
+          repositories: pgstream
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
       - name: Create backport PR
         uses: korthout/backport-action@v4
         with:
-          github_token: ${{ secrets.GIT_TOKEN }}
+          github_token: ${{ steps.app-token.outputs.token }}
           target_branches: v0.9.x
           pull_title: '[Backport v0.9.x] ${pull_title}'
           pull_description: |-
