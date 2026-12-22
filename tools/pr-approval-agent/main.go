@@ -22,11 +22,11 @@ import (
 )
 
 // Trigger label and bot identity. Override via flags. Reviews are posted as this
-// login (the xata-bot machine user); its own PRs are skipped since it cannot
-// approve them.
+// login (the Xata Workflow Authentication app); its own PRs are skipped since it
+// cannot approve them.
 const (
 	defaultLabel    = "ai-review"
-	defaultBotLogin = "xata-bot"
+	defaultBotLogin = "xata-workflow-authentication[bot]"
 	diffMaxBytes    = 200_000
 	// compareFileCap is GitHub's per-response cap on the compare endpoint; a
 	// delta at or above it is incompletely reported, so it is never "inert".
