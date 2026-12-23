@@ -294,6 +294,11 @@ var (
 // injector in the wal metadata. Identifiers and values are escaped so that
 // distinct rows never share a key. It returns nil if the primary key columns or
 // their values can't be found in the event.
+//
+// An update that changes the primary key is keyed by the new values, so it can
+// be routed to a different partition than the earlier events of the same row.
+// Keying it by the old values would only move the ordering gap to the events
+// that follow it.
 func primaryKeyMessageKey(walData *wal.Data) []byte {
 	colIDs := walData.Metadata.InternalColIDs
 	if len(colIDs) == 0 {

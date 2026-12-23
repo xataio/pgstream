@@ -342,7 +342,7 @@ The partition key determines which partition an event is routed to, and therefor
 
 - `schema` (default): all events for a schema go to the same partition, guaranteeing ordering per schema, including between DDL and DML events. Parallelism is capped at the number of distinct schemas, so extra partitions don't help a single-schema database.
 - `table`: events are keyed by schema qualified table name, guaranteeing ordering per table. DDL events remain keyed by schema, so schema changes can be consumed out of order relative to the DML events of the tables they affect.
-- `primary_key`: events are keyed by schema qualified table name plus the row primary key values, guaranteeing ordering per row and allowing full use of the topic partitions. Requires the injector (`PGSTREAM_INJECTOR_STORE_POSTGRES_URL`) to identify primary key columns; events without an identifiable primary key fall back to `table` keying. As with `table`, DDL events remain keyed by schema and can be consumed out of order relative to DML.
+- `primary_key`: events are keyed by schema qualified table name plus the row primary key values, guaranteeing ordering for events with the same primary key values and allowing full use of the topic partitions. An `UPDATE` that changes the primary key is keyed by the new values. It can be consumed out of order relative to events that are keyed by the old values, such as the `INSERT` of the same row. If primary key values can change, use `table` or `schema`. Requires the injector (`PGSTREAM_INJECTOR_STORE_POSTGRES_URL`) to identify primary key columns; events without an identifiable primary key fall back to `table` keying. As with `table`, DDL events remain keyed by schema and can be consumed out of order relative to DML.
 
 </details>
 

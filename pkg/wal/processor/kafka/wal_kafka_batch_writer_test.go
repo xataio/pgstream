@@ -349,6 +349,21 @@ func TestBatchKafkaWriter_getMessageKey(t *testing.T) {
 			wantKey: "test_schema.test_table:1",
 		},
 		{
+			name:         "primary key - update event that changes the primary key keys on the new value",
+			partitionKey: PartitionKeyPrimaryKey,
+			walData: func() *wal.Data {
+				d := testWalData()
+				d.Action = "U"
+				d.Identity = []wal.Column{
+					{ID: "col-1", Name: "id", Type: "integer", Value: int64(1)},
+				}
+				d.Columns[0].Value = int64(1001)
+				return d
+			}(),
+
+			wantKey: "test_schema.test_table:1001",
+		},
+		{
 			name:         "primary key - delete event with identity columns",
 			partitionKey: PartitionKeyPrimaryKey,
 			walData: func() *wal.Data {
