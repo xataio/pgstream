@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	pglib "github.com/xataio/pgstream/internal/postgres"
 )
 
 // Config is the configuration of the anonymizer.
@@ -37,6 +39,10 @@ type TableColumns struct {
 	Schema  string
 	Table   string
 	Columns []string
+}
+
+func (tc TableColumns) schemaTable() pglib.SchemaTable {
+	return pglib.SchemaTable{Schema: pglib.UnquoteIdentifier(tc.Schema), Table: pglib.UnquoteIdentifier(tc.Table)}
 }
 
 const (

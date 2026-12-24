@@ -80,6 +80,20 @@ func NewSnapshotGenerator(ctx context.Context, cfg *SnapshotListenerConfig, p li
 		}
 	}
 
+	if sourceURL := partitionExpanderSourceURL(cfg); sourceURL != "" {
+		// snapshot partition expander layer, on top of the layers that read
+		// the tables of the request
+		expanderOpts := []pgtablefinder.PartitionExpanderOption{}
+		if instrumentation.IsEnabled() {
+			expanderOpts = append(expanderOpts, pgtablefinder.WithPartitionExpanderInstrumentation(instrumentation))
+		}
+
+		g, err = pgtablefinder.NewSnapshotPartitionExpander(ctx, sourceURL, g, expanderOpts...)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if cfg.Recorder != nil && cfg.Recorder.SnapshotStoreURL != "" {
 		// snapshot activity recorder layer
 		var snapshotStore snapshotstore.Store
@@ -104,6 +118,20 @@ func NewSnapshotGenerator(ctx context.Context, cfg *SnapshotListenerConfig, p li
 	}
 
 	return adapter.NewSnapshotGeneratorAdapter(&cfg.Adapter, g, adapter.WithLogger(logger)), nil
+}
+
+// partitionExpanderSourceURL returns the source database the partitions of the
+// snapshot request tables are discovered in, or an empty string when the
+// configuration has no generator that reads the request tables.
+func partitionExpanderSourceURL(cfg *SnapshotListenerConfig) string {
+	switch {
+	case cfg.Data != nil:
+		return cfg.Data.URL
+	case cfg.Schema != nil && cfg.Schema.DumpRestore != nil:
+		return cfg.Schema.DumpRestore.SourcePGURL
+	default:
+		return ""
+	}
 }
 
 func newSchemaSnapshotGenerator(ctx context.Context, cfg *SchemaSnapshotConfig, g generator.SnapshotGenerator, processor listener.Processor, logger loglib.Logger, instrumentation *otel.Instrumentation, progressTracking, restoreConflictTargetsBeforeData bool) (generator.SnapshotGenerator, error) {

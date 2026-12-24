@@ -24,8 +24,8 @@ source:
     mode: snapshot_and_replication # options are replication, snapshot or snapshot_and_replication
     snapshot: # when mode is snapshot or snapshot_and_replication
       mode: full # one of full, schema or data. Defaults to full.
-      tables: ["test", "test_schema.Test", "another_schema.*"] # tables to snapshot, can be a list of table names or a pattern
-      excluded_tables: ["test_schema.Test"] # tables to exclude for snapshot, wildcards are not supported
+      tables: ["test", "test_schema.Test", "another_schema.*"] # tables to snapshot, can be a list of table names or a pattern. A partitioned table also includes all its partitions, in any schema
+      excluded_tables: ["test_schema.Test"] # tables to exclude for snapshot, wildcards are not supported. A partitioned table also excludes all its partitions
       schema_only_tables: ["audit_log", "reports.*"] # tables for which only the schema is snapshotted, no data. Wildcards are supported. Requires snapshot mode full or schema. Tables listed explicitly in `tables` take precedence over a schema-only wildcard match; `excluded_tables` take precedence over the schema-only list. When a snapshot recorder is configured, schema-only snapshots are recorded separately from data snapshots, so moving a table from `schema_only_tables` to `tables` triggers its data snapshot on the next run (and moving it the other way doesn't repeat any work). Exception: when `tables` is the full `*.*` wildcard, its completed snapshot record covers all schemas and a promoted table won't be re-snapshotted automatically; use `pgstream snapshot` with the table listed explicitly instead. Sequence values are copied for schema-only tables, so out-of-band data backfills on the target won't collide with source-generated IDs.
       recorder:
         repeatable_snapshots: true # whether to repeat snapshots that have already been taken. Defaults to false
