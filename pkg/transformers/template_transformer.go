@@ -128,7 +128,11 @@ type templateSession struct {
 
 func (t *TemplateTransformer) funcs(session *template.Session) texttemplate.FuncMap {
 	call := func(args map[string]any) (any, error) {
-		return t.callTransformer(session.Data.(templateSession), args)
+		data, ok := session.Data.(templateSession)
+		if !ok {
+			return nil, fmt.Errorf("template_transformer: unexpected session data type %T", session.Data)
+		}
+		return t.callTransformer(data, args)
 	}
 	return texttemplate.FuncMap{"column_transformer": call, "call_transformer": call}
 }
