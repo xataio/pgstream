@@ -3,6 +3,7 @@
 package transformer
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -34,10 +35,11 @@ func (v *PostgresTransformerParser) addPartitionRules(ctx context.Context, rules
 	return withPartitionRules(rules, partitions), nil
 }
 
-// withPartitionRules adds the rules of the nearest partitioned table that has
-// rules to each partition that has none. A partition of a multi level tree
-// takes the rules of the closest ancestor with rules, whatever the order of the
-// rules.
+// withPartitionRules merges the rules of the partitioned tables into their
+// partitions, column by column. For each column the rule of the partition wins,
+// then the rule of its nearest ancestor that has one, and so on up to the
+// root, whatever the order of the rules. A partition keeps its own rules, and
+// gets the columns that only its ancestors define.
 func withPartitionRules(rules Rules, partitions map[pglib.SchemaTable][]pglib.SchemaTable) Rules {
 	if len(partitions) == 0 {
 		return rules
@@ -48,60 +50,63 @@ func withPartitionRules(rules Rules, partitions map[pglib.SchemaTable][]pglib.Sc
 		rulesByTable[ruleSchemaTable(table.Schema, table.Table)] = table
 	}
 
-	// the ancestors with rules of each partition, the ancestors of a partition
-	// are on a single path of the partition tree
+	// the ancestors with rules of each partition
 	ancestors := map[pglib.SchemaTable][]pglib.SchemaTable{}
-	for parent := range partitions {
+	for parent, descendants := range partitions {
 		if _, found := rulesByTable[parent]; !found {
 			continue
 		}
-		for _, partition := range partitions[parent] {
+		for _, partition := range descendants {
 			ancestors[partition] = append(ancestors[partition], parent)
 		}
 	}
+	merged := slices.SortedFunc(maps.Keys(ancestors), func(a, b pglib.SchemaTable) int {
+		return cmp.Or(cmp.Compare(a.Schema, b.Schema), cmp.Compare(a.Table, b.Table))
+	})
 
-	expanded := make([]TableRules, len(rules.Transformers), len(rules.Transformers)+len(ancestors))
-	copy(expanded, rules.Transformers)
-	for _, table := range rules.Transformers {
-		for _, partition := range partitions[ruleSchemaTable(table.Schema, table.Table)] {
-			if _, found := rulesByTable[partition]; found {
-				continue
-			}
-			nearest := nearestAncestor(ancestors[partition], partitions)
-			if nearest != ruleSchemaTable(table.Schema, table.Table) {
-				continue
-			}
-			expanded = append(expanded, TableRules{
+	expanded := slices.Clone(rules.Transformers)
+	index := make(map[pglib.SchemaTable]int, len(expanded))
+	for i, table := range expanded {
+		index[ruleSchemaTable(table.Schema, table.Table)] = i
+	}
+
+	for _, partition := range merged {
+		path := ancestors[partition]
+		pglib.SortNearestFirst(path, partitions)
+
+		i, own := index[partition]
+		var result TableRules
+		if own {
+			result = expanded[i]
+		} else {
+			result = TableRules{
 				Schema:         partition.Schema,
 				Table:          partition.Table,
-				ColumnRules:    maps.Clone(table.ColumnRules),
-				ValidationMode: table.ValidationMode,
-			})
-			// a partition is added once, by its nearest ancestor
-			rulesByTable[partition] = expanded[len(expanded)-1]
+				ValidationMode: rulesByTable[path[0]].ValidationMode,
+			}
 		}
+		result.ColumnRules = maps.Clone(result.ColumnRules)
+		if result.ColumnRules == nil {
+			result.ColumnRules = map[string]TransformerRules{}
+		}
+		for _, ancestor := range path {
+			for column, rule := range rulesByTable[ancestor].ColumnRules {
+				if _, found := result.ColumnRules[column]; !found {
+					result.ColumnRules[column] = rule
+				}
+			}
+		}
+
+		if own {
+			expanded[i] = result
+			continue
+		}
+		index[partition] = len(expanded)
+		expanded = append(expanded, result)
 	}
 
 	rules.Transformers = expanded
 	return rules
-}
-
-// nearestAncestor returns the closest of the ancestors of a partition: the one
-// that is not an ancestor of any other.
-func nearestAncestor(ancestors []pglib.SchemaTable, partitions map[pglib.SchemaTable][]pglib.SchemaTable) pglib.SchemaTable {
-	for _, candidate := range ancestors {
-		isNearest := true
-		for _, other := range ancestors {
-			if other != candidate && slices.Contains(partitions[candidate], other) {
-				isNearest = false
-				break
-			}
-		}
-		if isNearest {
-			return candidate
-		}
-	}
-	return pglib.SchemaTable{}
 }
 
 func ruleSchemaTable(schema, table string) pglib.SchemaTable {

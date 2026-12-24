@@ -230,6 +230,16 @@ func (a *Anonymizer) checkPartitionOverlap(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// the partitions of the partitioned tables below the listed tables, to
+	// know which tables a partition inherits rules from
+	var descendants []pglib.SchemaTable
+	for _, parent := range partitions {
+		descendants = append(descendants, parent...)
+	}
+	nested, err := pglib.DiscoverPartitions(ctx, a.conn, descendants)
+	if err != nil {
+		return err
+	}
 
 	for _, parent := range a.cfg.Columns {
 		for _, partition := range partitions[parent.schemaTable()] {
@@ -244,7 +254,7 @@ func (a *Anonymizer) checkPartitionOverlap(ctx context.Context) error {
 						errPartitionOverlap)
 				}
 			}
-			if err := a.checkPartitionRules(parent, partition); err != nil {
+			if err := a.checkPartitionRules(parent, partition, nested); err != nil {
 				return err
 			}
 		}
@@ -252,15 +262,35 @@ func (a *Anonymizer) checkPartitionOverlap(ctx context.Context) error {
 	return nil
 }
 
-func (a *Anonymizer) checkPartitionRules(parent TableColumns, partition pglib.SchemaTable) error {
-	partitionRules := a.cfg.ColumnRules[partition]
+// checkPartitionRules makes sure the partition ends up with the rule of the
+// partitioned table for each column to anonymize. The rule of a partition is
+// its own rule, or the rule of its nearest partitioned table that has one, up
+// to the partitioned table to anonymize, so a partition without a rule for the
+// column inherits the rule of the partitioned table.
+func (a *Anonymizer) checkPartitionRules(parent TableColumns, partition pglib.SchemaTable, nested map[pglib.SchemaTable][]pglib.SchemaTable) error {
+	var between []pglib.SchemaTable
+	for intermediate, partitions := range nested {
+		if slices.Contains(partitions, partition) {
+			between = append(between, intermediate)
+		}
+	}
+	pglib.SortNearestFirst(between, nested)
+	chain := append([]pglib.SchemaTable{partition}, between...)
+
 	for _, column := range parent.Columns {
-		rule, found := partitionRules[column]
-		if found && rule != a.cfg.ColumnRules[parent.schemaTable()][column] {
-			return fmt.Errorf("column %q of table %s and of its partition %s: %w", column,
-				pglib.QuoteQualifiedIdentifier(parent.Schema, parent.Table),
-				pglib.QuoteQualifiedIdentifier(partition.Schema, partition.Table),
-				errPartitionRule)
+		parentRule := a.cfg.ColumnRules[parent.schemaTable()][column]
+		for _, table := range chain {
+			rule, found := a.cfg.ColumnRules[table][column]
+			if !found {
+				continue
+			}
+			if rule != parentRule {
+				return fmt.Errorf("column %q of table %s and of its partition %s: %w", column,
+					pglib.QuoteQualifiedIdentifier(parent.Schema, parent.Table),
+					pglib.QuoteQualifiedIdentifier(partition.Schema, partition.Table),
+					errPartitionRule)
+			}
+			break
 		}
 	}
 	return nil

@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"slices"
 	"context"
 	"fmt"
 )
@@ -60,4 +61,22 @@ func DiscoverPartitions(ctx context.Context, conn Querier, tables []SchemaTable)
 	}
 
 	return partitions, nil
+}
+
+// SortNearestFirst sorts the ancestors of a partition, the partitioned tables
+// that hold it, from the closest to the partition to the farthest. The
+// partitions map holds the descendants of each partitioned table, as returned by
+// DiscoverPartitions. The ancestors of a partition are on a single path of the
+// partition tree, so a table is farther than another when it holds it.
+func SortNearestFirst(ancestors []SchemaTable, partitions map[SchemaTable][]SchemaTable) {
+	slices.SortFunc(ancestors, func(a, b SchemaTable) int {
+		switch {
+		case slices.Contains(partitions[b], a):
+			return -1
+		case slices.Contains(partitions[a], b):
+			return 1
+		default:
+			return 0
+		}
+	})
 }

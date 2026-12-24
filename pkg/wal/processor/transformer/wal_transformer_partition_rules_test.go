@@ -5,6 +5,7 @@ package transformer
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -41,14 +42,14 @@ func TestWithPartitionRules(t *testing.T) {
 			},
 		},
 		{
-			name: "a partition with rules of its own keeps them",
+			name: "a partition with rules of its own keeps them and gets the other columns",
 			rules: Rules{Transformers: []TableRules{
 				{Schema: "public", Table: "ev", ColumnRules: emailRule},
 				{Schema: "public", Table: "ev_2024", ColumnRules: nameRule},
 			}},
 			want: []TableRules{
 				{Schema: "public", Table: "ev", ColumnRules: emailRule},
-				{Schema: "public", Table: "ev_2024", ColumnRules: nameRule},
+				{Schema: "public", Table: "ev_2024", ColumnRules: map[string]TransformerRules{"name": {Name: "literal_string"}, "email": {Name: "literal_string"}}},
 				{Schema: "arch", Table: "ev_old", ColumnRules: emailRule},
 				{Schema: "public", Table: "ev_2024_h0", ColumnRules: emailRule},
 			},
@@ -85,9 +86,14 @@ func TestWithPartitionRules_nestedPartitions(t *testing.T) {
 	t.Parallel()
 
 	st := func(table string) pglib.SchemaTable { return pglib.SchemaTable{Schema: "public", Table: table} }
-	rootRule := map[string]TransformerRules{"email": {Name: "root"}}
-	midRule := map[string]TransformerRules{"email": {Name: "mid"}}
-	leafRule := map[string]TransformerRules{"email": {Name: "leaf"}}
+	rule := func(name string) TransformerRules { return TransformerRules{Name: name} }
+	cols := func(kv ...any) map[string]TransformerRules {
+		out := map[string]TransformerRules{}
+		for i := 0; i < len(kv); i += 2 {
+			out[kv[i].(string)] = rule(kv[i+1].(string))
+		}
+		return out
+	}
 
 	// root has the partitions mid (partitioned) and direct, and mid has the
 	// partitions mid_a and mid_b
@@ -95,9 +101,10 @@ func TestWithPartitionRules_nestedPartitions(t *testing.T) {
 		st("root"): {st("direct"), st("mid"), st("mid_a"), st("mid_b")},
 		st("mid"):  {st("mid_a"), st("mid_b")},
 	}
-	root := TableRules{Schema: "public", Table: "root", ColumnRules: rootRule}
-	mid := TableRules{Schema: "public", Table: "mid", ColumnRules: midRule}
-	midA := TableRules{Schema: "public", Table: "mid_a", ColumnRules: leafRule}
+	root := TableRules{Schema: "public", Table: "root", ColumnRules: cols("email", "root", "phone", "root")}
+	mid := TableRules{Schema: "public", Table: "mid", ColumnRules: cols("email", "mid")}
+	midA := TableRules{Schema: "public", Table: "mid_a", ColumnRules: cols("email", "leaf")}
+	midAName := TableRules{Schema: "public", Table: "mid_a", ColumnRules: cols("name", "leaf")}
 
 	tests := []struct {
 		name  string
@@ -105,31 +112,58 @@ func TestWithPartitionRules_nestedPartitions(t *testing.T) {
 		want  map[string]map[string]TransformerRules
 	}{
 		{
-			name:  "the nearest ancestor wins, root listed first",
+			name:  "the nearest rule wins per column and the root fills the other columns, root listed first",
 			rules: []TableRules{root, mid},
 			want: map[string]map[string]TransformerRules{
-				"direct": rootRule, "mid_a": midRule, "mid_b": midRule,
+				"root":   root.ColumnRules,
+				"mid":    cols("email", "mid", "phone", "root"),
+				"direct": root.ColumnRules,
+				"mid_a":  cols("email", "mid", "phone", "root"),
+				"mid_b":  cols("email", "mid", "phone", "root"),
 			},
 		},
 		{
-			name:  "the nearest ancestor wins, mid listed first",
+			name:  "the nearest rule wins per column and the root fills the other columns, mid listed first",
 			rules: []TableRules{mid, root},
 			want: map[string]map[string]TransformerRules{
-				"direct": rootRule, "mid_a": midRule, "mid_b": midRule,
+				"root":   root.ColumnRules,
+				"mid":    cols("email", "mid", "phone", "root"),
+				"direct": root.ColumnRules,
+				"mid_a":  cols("email", "mid", "phone", "root"),
+				"mid_b":  cols("email", "mid", "phone", "root"),
 			},
 		},
 		{
-			name:  "a partition with rules of its own wins, in any order",
+			name:  "a partition rule wins per column and keeps the columns of the ancestors",
 			rules: []TableRules{midA, mid, root},
 			want: map[string]map[string]TransformerRules{
-				"direct": rootRule, "mid_b": midRule,
+				"root":   root.ColumnRules,
+				"mid":    cols("email", "mid", "phone", "root"),
+				"direct": root.ColumnRules,
+				"mid_a":  cols("email", "leaf", "phone", "root"),
+				"mid_b":  cols("email", "mid", "phone", "root"),
+			},
+		},
+		{
+			name:  "a partition rule for another column gets the columns of the ancestors too",
+			rules: []TableRules{midAName, root, mid},
+			want: map[string]map[string]TransformerRules{
+				"root":   root.ColumnRules,
+				"mid":    cols("email", "mid", "phone", "root"),
+				"direct": root.ColumnRules,
+				"mid_a":  cols("name", "leaf", "email", "mid", "phone", "root"),
+				"mid_b":  cols("email", "mid", "phone", "root"),
 			},
 		},
 		{
 			name:  "a partitioned partition without rules gets the rules of the root",
 			rules: []TableRules{root},
 			want: map[string]map[string]TransformerRules{
-				"direct": rootRule, "mid": rootRule, "mid_a": rootRule, "mid_b": rootRule,
+				"root":   root.ColumnRules,
+				"direct": root.ColumnRules,
+				"mid":    root.ColumnRules,
+				"mid_a":  root.ColumnRules,
+				"mid_b":  root.ColumnRules,
 			},
 		},
 	}
@@ -138,16 +172,23 @@ func TestWithPartitionRules_nestedPartitions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			before := make([]TableRules, len(tc.rules))
+			for i, table := range tc.rules {
+				before[i] = TableRules{Schema: table.Schema, Table: table.Table, ColumnRules: maps.Clone(table.ColumnRules)}
+			}
+
 			got := withPartitionRules(Rules{Transformers: tc.rules}, partitions)
 			gotRules := map[string]map[string]TransformerRules{}
-			for _, table := range got.Transformers[len(tc.rules):] {
+			for _, table := range got.Transformers {
 				_, duplicated := gotRules[table.Table]
 				require.False(t, duplicated, "table %s has more than one set of rules", table.Table)
 				gotRules[table.Table] = table.ColumnRules
 			}
 			require.Equal(t, tc.want, gotRules)
-			// the rules that were configured are kept as they are
-			require.Equal(t, tc.rules, got.Transformers[:len(tc.rules)])
+			// the rules that were passed in are not changed
+			for i, table := range tc.rules {
+				require.Equal(t, before[i].ColumnRules, table.ColumnRules)
+			}
 		})
 	}
 }

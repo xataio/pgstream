@@ -246,6 +246,52 @@ func TestAnonymize_PartitionedTables_Integration(t *testing.T) {
 		require.Equal(t, 0, countRows(t, "SELECT count(*) FROM public.ev WHERE email IN ($1, 'other')", literal))
 	})
 
+	multiLevel := func(partitionRules ...transformer.TableRules) *Config {
+		return &Config{
+			Processor: ProcessorConfig{
+				Postgres: config.Processor.Postgres,
+				Transformer: &transformer.Config{
+					TransformerRules: append(rulesFor("ev_multi"), partitionRules...),
+				},
+			},
+		}
+	}
+	otherEmailRule := map[string]transformer.TransformerRules{"email": {
+		Name:       "literal_string",
+		Parameters: map[string]any{"literal": "other"},
+	}}
+	anonymizeMultiLevel := func(cfg *Config) error {
+		_, err := Anonymize(ctx, loglib.NewNoopLogger(), cfg, nil, AnonymizeOptions{
+			Columns:              []string{"public.ev_multi.email"},
+			SkipReplicationCheck: true,
+		})
+		return err
+	}
+
+	t.Run("rejects a leaf below a mid level partitioned table that has a different rule", func(t *testing.T) {
+		resetTarget(t)
+		err := anonymizeMultiLevel(multiLevel(transformer.TableRules{Schema: "public", Table: "ev_multi_2024_h0", ColumnRules: otherEmailRule}))
+		require.ErrorContains(t, err, "different transformation rule")
+		require.Equal(t, 0, countRows(t, "SELECT count(*) FROM public.ev_multi WHERE email IN ($1, 'other')", literal))
+	})
+
+	t.Run("rejects the leaves of a mid level partitioned table that has a different rule", func(t *testing.T) {
+		resetTarget(t)
+		err := anonymizeMultiLevel(multiLevel(transformer.TableRules{Schema: "public", Table: "ev_multi_2024", ColumnRules: otherEmailRule}))
+		require.ErrorContains(t, err, "different transformation rule")
+		require.Equal(t, 0, countRows(t, "SELECT count(*) FROM public.ev_multi WHERE email IN ($1, 'other')", literal))
+	})
+
+	t.Run("accepts a partition whose rules do not define the column", func(t *testing.T) {
+		resetTarget(t)
+		err := anonymizeMultiLevel(multiLevel(
+			transformer.TableRules{Schema: "public", Table: "ev_multi_2024", ColumnRules: map[string]transformer.TransformerRules{"ts": {Name: "noop"}}},
+			transformer.TableRules{Schema: "public", Table: "ev_multi_2024_h0", ColumnRules: map[string]transformer.TransformerRules{"id": {Name: "noop"}}},
+		))
+		require.NoError(t, err)
+		require.Equal(t, 20, countRows(t, "SELECT count(*) FROM public.ev_multi WHERE email = $1", literal))
+	})
+
 	t.Run("leaves the inheritance children of an ordinary table alone", func(t *testing.T) {
 		resetTarget(t)
 		require.NoError(t, run(10, "public.inh_parent.email"))

@@ -237,7 +237,7 @@ The tables, columns and indexes of the target stay available while the command r
 - The target must be PostgreSQL
 - Each column must have a transformation rule in the configuration file
 - Each table must have a primary key
-- For a partitioned table, configure the column on the partitioned table. The command anonymizes the rows of all its partitions. The command stops with an error if the same column is also listed for one of its partitions, or if one of its partitions has a different transformation rule for the column
+- For a partitioned table, configure the column on the partitioned table. The command anonymizes the rows of all its partitions. The command stops with an error if the same column is also listed for one of its partitions, or if one of its partitions, at any level, ends up with a different transformation rule for the column. A partition without a rule for the column uses the rule of its partitioned table, so it does not cause an error
 - pgstream must be stopped. The command takes the target write lock in exclusive mode, and makes sure that the replication slot is not in use. See [Anonymizing existing rows](transformers.md#anonymizing-existing-rows)
 
 **Flags:**
