@@ -81,6 +81,77 @@ func TestWithPartitionRules(t *testing.T) {
 	}
 }
 
+func TestWithPartitionRules_nestedPartitions(t *testing.T) {
+	t.Parallel()
+
+	st := func(table string) pglib.SchemaTable { return pglib.SchemaTable{Schema: "public", Table: table} }
+	rootRule := map[string]TransformerRules{"email": {Name: "root"}}
+	midRule := map[string]TransformerRules{"email": {Name: "mid"}}
+	leafRule := map[string]TransformerRules{"email": {Name: "leaf"}}
+
+	// root has the partitions mid (partitioned) and direct, and mid has the
+	// partitions mid_a and mid_b
+	partitions := map[pglib.SchemaTable][]pglib.SchemaTable{
+		st("root"): {st("direct"), st("mid"), st("mid_a"), st("mid_b")},
+		st("mid"):  {st("mid_a"), st("mid_b")},
+	}
+	root := TableRules{Schema: "public", Table: "root", ColumnRules: rootRule}
+	mid := TableRules{Schema: "public", Table: "mid", ColumnRules: midRule}
+	midA := TableRules{Schema: "public", Table: "mid_a", ColumnRules: leafRule}
+
+	tests := []struct {
+		name  string
+		rules []TableRules
+		want  map[string]map[string]TransformerRules
+	}{
+		{
+			name:  "the nearest ancestor wins, root listed first",
+			rules: []TableRules{root, mid},
+			want: map[string]map[string]TransformerRules{
+				"direct": rootRule, "mid_a": midRule, "mid_b": midRule,
+			},
+		},
+		{
+			name:  "the nearest ancestor wins, mid listed first",
+			rules: []TableRules{mid, root},
+			want: map[string]map[string]TransformerRules{
+				"direct": rootRule, "mid_a": midRule, "mid_b": midRule,
+			},
+		},
+		{
+			name:  "a partition with rules of its own wins, in any order",
+			rules: []TableRules{midA, mid, root},
+			want: map[string]map[string]TransformerRules{
+				"direct": rootRule, "mid_b": midRule,
+			},
+		},
+		{
+			name:  "a partitioned partition without rules gets the rules of the root",
+			rules: []TableRules{root},
+			want: map[string]map[string]TransformerRules{
+				"direct": rootRule, "mid": rootRule, "mid_a": rootRule, "mid_b": rootRule,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := withPartitionRules(Rules{Transformers: tc.rules}, partitions)
+			gotRules := map[string]map[string]TransformerRules{}
+			for _, table := range got.Transformers[len(tc.rules):] {
+				_, duplicated := gotRules[table.Table]
+				require.False(t, duplicated, "table %s has more than one set of rules", table.Table)
+				gotRules[table.Table] = table.ColumnRules
+			}
+			require.Equal(t, tc.want, gotRules)
+			// the rules that were configured are kept as they are
+			require.Equal(t, tc.rules, got.Transformers[:len(tc.rules)])
+		})
+	}
+}
+
 func TestPostgresTransformerParser_addPartitionRules(t *testing.T) {
 	t.Parallel()
 

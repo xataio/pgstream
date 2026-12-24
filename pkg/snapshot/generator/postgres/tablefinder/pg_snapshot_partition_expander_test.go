@@ -30,7 +30,8 @@ func TestSnapshotPartitionExpander_CreateSnapshot(t *testing.T) {
 			st("public", "ev_2024_h1"),
 			st("public", "ev_2025"),
 		},
-		st("public", "Ev"): {st("public", "Ev_A")},
+		st("public", "Ev"):      {st("public", "Ev_A")},
+		st("public", "ev_2024"): {st("public", "ev_2024_h0"), st("public", "ev_2024_h1")},
 	}
 	errTest := errors.New("oh noes")
 
@@ -267,6 +268,20 @@ func TestSnapshotPartitionExpander_CreateSnapshot(t *testing.T) {
 			wantSnapshot: &snapshot.Snapshot{
 				SchemaTables:     map[string][]string{"public": {"ev", "ev_2024", "ev_2024_h0", "ev_2024_h1", "ev_2025"}, "arch": {"ev_old"}},
 				SchemaOnlyTables: map[string][]string{"public": {wildcard}},
+			},
+		},
+		{
+			name: "the partitions of a schema only partitioned table below a listed table are not added",
+			snapshot: &snapshot.Snapshot{
+				SchemaTables:     map[string][]string{"public": {"ev"}},
+				SchemaOnlyTables: map[string][]string{"public": {"ev_2024"}},
+			},
+			partitions: evPartitions,
+
+			wantListed: []pglib.SchemaTable{st("public", "ev"), st("public", "ev_2024")},
+			wantSnapshot: &snapshot.Snapshot{
+				SchemaTables:     map[string][]string{"public": {"ev", "ev_2025"}, "arch": {"ev_old"}},
+				SchemaOnlyTables: map[string][]string{"public": {"ev_2024", "ev_2024_h0", "ev_2024_h1"}},
 			},
 		},
 		{

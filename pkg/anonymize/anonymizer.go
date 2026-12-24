@@ -75,6 +75,7 @@ var (
 	errPrimaryKeyColumn   = errors.New("primary key columns cannot be anonymized in place")
 	errGeneratedColumn    = errors.New("generated columns cannot be anonymized in place")
 	errMismatchedProgress = errors.New("the columns are at different points of an interrupted run. Run the interrupted column list again to complete it first")
+	errPartitionRule      = errors.New("a partition has a different transformation rule than its partitioned table for a column to anonymize. A partitioned table applies its rule to the rows of all its partitions. Use the same rule, or remove the rule of the partition")
 	errPartitionOverlap   = errors.New("a partitioned table and one of its partitions are configured for the same column. Configure the column on the partitioned table only, since the rows of the partition would be anonymized twice")
 	errRowDropped         = errors.New("the transformation layer did not return the row")
 )
@@ -216,8 +217,10 @@ func (a *Anonymizer) checkReplicationStopped(ctx context.Context) error {
 }
 
 // checkPartitionOverlap makes sure no column is configured on a partitioned
-// table and on one of its partitions. The partitioned table reads the rows of
-// all its partitions, so the rows of the partition would be anonymized twice.
+// table and on one of its partitions, and that no partition has a different
+// rule than its partitioned table for a column to anonymize. The partitioned
+// table reads the rows of all its partitions, so the rows of the partition
+// would be anonymized twice, or with the rule of the partitioned table.
 func (a *Anonymizer) checkPartitionOverlap(ctx context.Context) error {
 	tables := make([]pglib.SchemaTable, len(a.cfg.Columns))
 	for i, tc := range a.cfg.Columns {
@@ -241,6 +244,23 @@ func (a *Anonymizer) checkPartitionOverlap(ctx context.Context) error {
 						errPartitionOverlap)
 				}
 			}
+			if err := a.checkPartitionRules(parent, partition); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (a *Anonymizer) checkPartitionRules(parent TableColumns, partition pglib.SchemaTable) error {
+	partitionRules := a.cfg.ColumnRules[partition]
+	for _, column := range parent.Columns {
+		rule, found := partitionRules[column]
+		if found && rule != a.cfg.ColumnRules[parent.schemaTable()][column] {
+			return fmt.Errorf("column %q of table %s and of its partition %s: %w", column,
+				pglib.QuoteQualifiedIdentifier(parent.Schema, parent.Table),
+				pglib.QuoteQualifiedIdentifier(partition.Schema, partition.Table),
+				errPartitionRule)
 		}
 	}
 	return nil

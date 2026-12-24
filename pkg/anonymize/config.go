@@ -23,6 +23,12 @@ type Config struct {
 	ReplicationSlot string
 	// Columns are the columns to anonymize.
 	Columns []TableColumns
+	// ColumnRules identifies the configured transformation rule of each
+	// column, for the tables to anonymize and for all the other tables with
+	// rules. It is used to refuse a partitioned table when one of its
+	// partitions has a different rule for a column to anonymize. The anonymizer
+	// does not read the rules, it only compares them.
+	ColumnRules map[pglib.SchemaTable]map[string]string
 	// BatchSize is the number of rows read, transformed and written in each
 	// transaction. Defaults to 1000.
 	BatchSize uint

@@ -220,6 +220,32 @@ func TestAnonymize_PartitionedTables_Integration(t *testing.T) {
 		require.Equal(t, 0, countRows(t, "SELECT count(*) FROM public.ev WHERE email = $1", literal))
 	})
 
+	t.Run("rejects a partitioned table when a partition has a different rule", func(t *testing.T) {
+		resetTarget(t)
+		otherRule := transformer.TransformerRules{
+			Name:       "literal_string",
+			Parameters: map[string]any{"literal": "other"},
+		}
+		differing := &Config{
+			Processor: ProcessorConfig{
+				Postgres: config.Processor.Postgres,
+				Transformer: &transformer.Config{
+					TransformerRules: append(rulesFor("ev"), transformer.TableRules{
+						Schema:      "public",
+						Table:       "ev_a",
+						ColumnRules: map[string]transformer.TransformerRules{"email": otherRule},
+					}),
+				},
+			},
+		}
+		_, err := Anonymize(ctx, loglib.NewNoopLogger(), differing, nil, AnonymizeOptions{
+			Columns:              []string{"public.ev.email"},
+			SkipReplicationCheck: true,
+		})
+		require.ErrorContains(t, err, "different transformation rule")
+		require.Equal(t, 0, countRows(t, "SELECT count(*) FROM public.ev WHERE email IN ($1, 'other')", literal))
+	})
+
 	t.Run("leaves the inheritance children of an ordinary table alone", func(t *testing.T) {
 		resetTarget(t)
 		require.NoError(t, run(10, "public.inh_parent.email"))

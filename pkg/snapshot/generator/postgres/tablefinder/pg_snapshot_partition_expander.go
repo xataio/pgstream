@@ -83,7 +83,7 @@ func (e *SnapshotPartitionExpander) CreateSnapshot(ctx context.Context, ss *snap
 	expanded := *ss
 	expanded.SchemaExcludedTables = addPartitions(ss.SchemaExcludedTables, partitions, nil)
 	expanded.SchemaOnlyTables = addPartitions(ss.SchemaOnlyTables, partitions, nil)
-	expanded.SchemaTables = addPartitions(ss.SchemaTables, partitions, dataPartitionFilter(ss, expanded.SchemaExcludedTables))
+	expanded.SchemaTables = addPartitions(ss.SchemaTables, partitions, dataPartitionFilter(ss, expanded.SchemaExcludedTables, expanded.SchemaOnlyTables))
 	return e.wrapped.CreateSnapshot(ctx, &expanded)
 }
 
@@ -92,21 +92,23 @@ func (e *SnapshotPartitionExpander) CreateSnapshot(ctx context.Context, ss *snap
 type partitionFilter func(parent, partition pglib.SchemaTable) bool
 
 // dataPartitionFilter keeps the partitions of a listed table out of the data
-// snapshot when the request asks for the opposite: the partition, or a table
-// that contains it, is excluded, or the schema only tables hold the partition
-// and not its parent. A partition listed by the request itself is not affected,
-// and a schema only entry that also holds the parent does not affect the
-// partitions, since the parent is explicitly listed for its data.
-func dataPartitionFilter(ss *snapshot.Snapshot, expandedExcluded map[string][]string) partitionFilter {
+// snapshot when the request asks for the opposite. The excluded tables and the
+// schema only tables on input have the partitions of their partitioned tables
+// already, so a partition is out when it is excluded, or schema only on its own
+// or through a partitioned table between it and the listed table. A partition
+// listed by the request itself is not affected. A schema only entry that holds
+// the listed table too does not affect its partitions, since the table is
+// explicitly listed for its data.
+func dataPartitionFilter(ss *snapshot.Snapshot, expandedExcluded, expandedSchemaOnly map[string][]string) partitionFilter {
 	excluded := unquotedSchemaTableMap(expandedExcluded)
-	schemaOnly := unquotedSchemaTableMap(ss.SchemaOnlyTables)
+	partitionSchemaOnly := unquotedSchemaTableMap(expandedSchemaOnly)
+	parentSchemaOnly := unquotedSchemaTableMap(ss.SchemaOnlyTables)
 	return func(parent, partition pglib.SchemaTable) bool {
 		if excluded.ContainsSchemaTable(partition.Schema, partition.Table) {
 			return false
 		}
-		partitionSchemaOnly := schemaOnly.ContainsSchemaTable(partition.Schema, partition.Table)
-		parentSchemaOnly := schemaOnly.ContainsSchemaTable(parent.Schema, parent.Table)
-		return !partitionSchemaOnly || parentSchemaOnly
+		return !partitionSchemaOnly.ContainsSchemaTable(partition.Schema, partition.Table) ||
+			parentSchemaOnly.ContainsSchemaTable(parent.Schema, parent.Table)
 	}
 }
 

@@ -1654,6 +1654,6 @@ When the column does not exist, pgstream cannot read its type. These limits appl
 
 #### Rules for partitioned tables
 
-The rows of a partitioned table are stored, and replicated, under the name of the partition that holds them. At startup, pgstream copies the rules of a partitioned table to each of its partitions that exists at that time, at every level. A partition that has rules of its own keeps them. A partition that you create after pgstream starts does not get the rules until the next start. Add a rule for the new partition before you create it, or restart pgstream after you create it.
+The rows of a partitioned table are stored, and replicated, under the name of the partition that holds them. At startup, pgstream copies the rules of a partitioned table to each of its partitions that exists at that time, at every level. A partition that has rules of its own keeps them. A partition that is a child of a partitioned table with rules, and that has rules of its own, keeps its own rules. A partition of a multi level tree takes the rules of its nearest ancestor that has rules. A partition that you create after pgstream starts does not get the rules until the next start, and pgstream does not transform its rows until then. Add a rule for the new partition before you create it, or restart pgstream after you create it.
 
 For details on how to use and configure the transformer, check the [transformer tutorial](tutorials/postgres_transformer.md).
