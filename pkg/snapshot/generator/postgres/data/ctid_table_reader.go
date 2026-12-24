@@ -209,7 +209,7 @@ WHERE
 	// the table is small, the table has active inserts, or the database has not been vacuumed/analyzed recently.
 	maxPageQuery = `SELECT MAX(ctid) FROM ONLY %s;`
 
-	tablesBytesQuery = `SELECT SUM(pg_table_size(c.oid)) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = ANY($2) AND c.relkind = 'r';`
+	tablesBytesQuery = `SELECT COALESCE(SUM(pg_table_size(c.oid)), 0) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = ANY($2) AND c.relkind = 'r';`
 )
 
 func (s *ctidSession) getTableInfo(ctx context.Context, schemaName, tableName string) (*tableInfo, error) {

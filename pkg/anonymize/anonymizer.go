@@ -75,6 +75,8 @@ var (
 	errPrimaryKeyColumn   = errors.New("primary key columns cannot be anonymized in place")
 	errGeneratedColumn    = errors.New("generated columns cannot be anonymized in place")
 	errMismatchedProgress = errors.New("the columns are at different points of an interrupted run. Run the interrupted column list again to complete it first")
+	errPartitionRule      = errors.New("a partition has a different transformation rule than its partitioned table for a column to anonymize. A partitioned table applies its rule to the rows of all its partitions. Use the same rule, or remove the rule of the partition")
+	errPartitionOverlap   = errors.New("a partitioned table and one of its partitions are configured for the same column. Configure the column on the partitioned table only, since the rows of the partition would be anonymized twice")
 	errRowDropped         = errors.New("the transformation layer did not return the row")
 )
 
@@ -157,6 +159,10 @@ func (a *Anonymizer) Run(ctx context.Context) ([]TableResult, error) {
 		return nil, err
 	}
 
+	if err := a.checkPartitionOverlap(ctx); err != nil {
+		return nil, err
+	}
+
 	if err := a.ensureProgressTable(ctx); err != nil {
 		return nil, err
 	}
@@ -210,6 +216,95 @@ func (a *Anonymizer) checkReplicationStopped(ctx context.Context) error {
 	return nil
 }
 
+// checkPartitionOverlap makes sure no column is configured on a partitioned
+// table and on one of its partitions, and that no partition has a different
+// rule than its partitioned table for a column to anonymize. The partitioned
+// table reads the rows of all its partitions, so the rows of the partition
+// would be anonymized twice, or with the rule of the partitioned table.
+func (a *Anonymizer) checkPartitionOverlap(ctx context.Context) error {
+	tables := make([]pglib.SchemaTable, len(a.cfg.Columns))
+	for i, tc := range a.cfg.Columns {
+		tables[i] = tc.schemaTable()
+	}
+	partitions, err := pglib.DiscoverPartitions(ctx, a.conn, tables)
+	if err != nil {
+		return err
+	}
+	// the partitions of the partitioned tables below the listed tables, to
+	// know which tables a partition inherits rules from
+	var descendants []pglib.SchemaTable
+	for _, parent := range partitions {
+		descendants = append(descendants, parent...)
+	}
+	nested, err := pglib.DiscoverPartitions(ctx, a.conn, descendants)
+	if err != nil {
+		return err
+	}
+
+	for _, parent := range a.cfg.Columns {
+		for _, partition := range partitions[parent.schemaTable()] {
+			for _, other := range a.cfg.Columns {
+				if other.schemaTable() != partition {
+					continue
+				}
+				if column := firstCommon(parent.Columns, other.Columns); column != "" {
+					return fmt.Errorf("column %q of tables %s and %s: %w", column,
+						pglib.QuoteQualifiedIdentifier(parent.Schema, parent.Table),
+						pglib.QuoteQualifiedIdentifier(other.Schema, other.Table),
+						errPartitionOverlap)
+				}
+			}
+			if err := a.checkPartitionRules(parent, partition, nested); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkPartitionRules makes sure the partition ends up with the rule of the
+// partitioned table for each column to anonymize. The rule of a partition is
+// its own rule, or the rule of its nearest partitioned table that has one, up
+// to the partitioned table to anonymize, so a partition without a rule for the
+// column inherits the rule of the partitioned table.
+func (a *Anonymizer) checkPartitionRules(parent TableColumns, partition pglib.SchemaTable, nested map[pglib.SchemaTable][]pglib.SchemaTable) error {
+	var between []pglib.SchemaTable
+	for intermediate, partitions := range nested {
+		if slices.Contains(partitions, partition) {
+			between = append(between, intermediate)
+		}
+	}
+	pglib.SortNearestFirst(between, nested)
+	chain := append([]pglib.SchemaTable{partition}, between...)
+
+	for _, column := range parent.Columns {
+		parentRule := a.cfg.ColumnRules[parent.schemaTable()][column]
+		for _, table := range chain {
+			rule, found := a.cfg.ColumnRules[table][column]
+			if !found {
+				continue
+			}
+			if rule != parentRule {
+				return fmt.Errorf("column %q of table %s and of its partition %s: %w", column,
+					pglib.QuoteQualifiedIdentifier(parent.Schema, parent.Table),
+					pglib.QuoteQualifiedIdentifier(partition.Schema, partition.Table),
+					errPartitionRule)
+			}
+			break
+		}
+	}
+	return nil
+}
+
+func firstCommon(a, b []string) string {
+	for _, value := range a {
+		if slices.Contains(b, value) {
+			return value
+		}
+	}
+	return ""
+}
+
 func (a *Anonymizer) ensureProgressTable(ctx context.Context) error {
 	query := fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %[1]s;
 CREATE TABLE IF NOT EXISTS %[1]s.%[2]s (
@@ -235,11 +330,14 @@ type tableColumn struct {
 }
 
 type tablePlan struct {
-	schema     string
-	table      string
-	columns    []string
-	keyColumns []tableColumn
-	startKey   []string
+	schema string
+	table  string
+	// partitioned is true for a partitioned table. It has no rows of its own,
+	// so it is read and updated together with its partitions.
+	partitioned bool
+	columns     []string
+	keyColumns  []tableColumn
+	startKey    []string
 }
 
 func (a *Anonymizer) anonymizeTable(ctx context.Context, tc TableColumns) (*TableResult, error) {
@@ -251,7 +349,7 @@ func (a *Anonymizer) anonymizeTable(ctx context.Context, tc TableColumns) (*Tabl
 		return nil, err
 	}
 
-	columns, startKey, skipped, err := a.resolveProgress(ctx, tc)
+	columns, startKey, skipped, err := a.resolveProgress(ctx, tc, plan.partitioned)
 	if err != nil {
 		return nil, err
 	}
@@ -305,8 +403,9 @@ func (a *Anonymizer) anonymizeTable(ctx context.Context, tc TableColumns) (*Tabl
 	return result, nil
 }
 
-const tableColumnsQuery = `SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attgenerated <> '' OR a.attidentity = 'a'
+const tableColumnsQuery = `SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attgenerated <> '' OR a.attidentity = 'a', c.relkind = 'p'
 	FROM pg_attribute a
+	JOIN pg_class c ON c.oid = a.attrelid
 	WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped`
 
 // planTable validates that the configured columns can be anonymized in place,
@@ -317,9 +416,10 @@ func (a *Anonymizer) planTable(ctx context.Context, tc TableColumns) (*tablePlan
 		return nil, fmt.Errorf("querying the table columns: %w", err)
 	}
 	columns := map[string]tableColumn{}
+	partitioned := false
 	for rows.Next() {
 		var col tableColumn
-		if err := rows.Scan(&col.name, &col.typeName, &col.generated); err != nil {
+		if err := rows.Scan(&col.name, &col.typeName, &col.generated, &partitioned); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scanning the table columns: %w", err)
 		}
@@ -341,7 +441,7 @@ func (a *Anonymizer) planTable(ctx context.Context, tc TableColumns) (*tablePlan
 		return nil, errNoPrimaryKey
 	}
 
-	plan := &tablePlan{schema: tc.Schema, table: tc.Table}
+	plan := &tablePlan{schema: tc.Schema, table: tc.Table, partitioned: partitioned}
 	for _, pk := range pkColumns {
 		plan.keyColumns = append(plan.keyColumns, columns[pk])
 	}
@@ -362,7 +462,7 @@ func (a *Anonymizer) planTable(ctx context.Context, tc TableColumns) (*tablePlan
 	return plan, nil
 }
 
-const progressQuery = `SELECT column_name, last_key, completed_at IS NOT NULL
+const progressQuery = `SELECT column_name, last_key, completed_at IS NOT NULL, rows_updated
 	FROM pgstream.anonymize_progress
 	WHERE schema_name = $1 AND table_name = $2 AND column_name = ANY($3)`
 
@@ -370,8 +470,10 @@ const progressQuery = `SELECT column_name, last_key, completed_at IS NOT NULL
 // primary key of the last row a previous run anonymized for them. The columns
 // that a previous run completed are skipped. The columns that are still to
 // anonymize must be at the same point, else some values would be transformed
-// twice.
-func (a *Anonymizer) resolveProgress(ctx context.Context, tc TableColumns) (columns, startKey, skipped []string, err error) {
+// twice. Versions that did not anonymize partitioned tables recorded a
+// partitioned table as completed without a row updated, so a completed
+// partitioned table that has no row updated is not skipped.
+func (a *Anonymizer) resolveProgress(ctx context.Context, tc TableColumns, partitioned bool) (columns, startKey, skipped []string, err error) {
 	rows, err := a.conn.Query(ctx, progressQuery, tc.Schema, tc.Table, tc.Columns)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("querying the anonymize progress: %w", err)
@@ -379,14 +481,15 @@ func (a *Anonymizer) resolveProgress(ctx context.Context, tc TableColumns) (colu
 	defer rows.Close()
 
 	type progress struct {
-		lastKey   []string
-		completed bool
+		lastKey     []string
+		completed   bool
+		rowsUpdated int64
 	}
 	progressByColumn := map[string]progress{}
 	for rows.Next() {
 		var column string
 		var p progress
-		if err := rows.Scan(&column, &p.lastKey, &p.completed); err != nil {
+		if err := rows.Scan(&column, &p.lastKey, &p.completed, &p.rowsUpdated); err != nil {
 			return nil, nil, nil, fmt.Errorf("scanning the anonymize progress: %w", err)
 		}
 		progressByColumn[column] = p
@@ -398,6 +501,9 @@ func (a *Anonymizer) resolveProgress(ctx context.Context, tc TableColumns) (colu
 	first := true
 	for _, column := range tc.Columns {
 		p := progressByColumn[column]
+		if partitioned && p.completed && p.rowsUpdated == 0 {
+			p.completed = false
+		}
 		if p.completed {
 			skipped = append(skipped, column)
 			continue
@@ -416,7 +522,8 @@ func (a *Anonymizer) resolveProgress(ctx context.Context, tc TableColumns) (colu
 func (a *Anonymizer) initProgress(ctx context.Context, plan *tablePlan) error {
 	_, err := a.conn.Exec(ctx, `INSERT INTO pgstream.anonymize_progress (schema_name, table_name, column_name)
 	SELECT $1, $2, unnest($3::text[])
-	ON CONFLICT DO NOTHING`, plan.schema, plan.table, plan.columns)
+	ON CONFLICT (schema_name, table_name, column_name) DO UPDATE SET completed_at = NULL, updated_at = now()
+	WHERE anonymize_progress.completed_at IS NOT NULL AND anonymize_progress.rows_updated = 0`, plan.schema, plan.table, plan.columns)
 	if err != nil {
 		return fmt.Errorf("recording the anonymize progress: %w", err)
 	}
@@ -588,7 +695,8 @@ func (a *Anonymizer) buildUpdateQuery(ctx context.Context, plan *tablePlan, even
 	}
 
 	return &pglib.BatchQuery{
-		SQL: fmt.Sprintf("UPDATE ONLY %s SET %s WHERE %s",
+		SQL: fmt.Sprintf("UPDATE %s%s SET %s WHERE %s",
+			plan.onlyClause(),
 			pglib.QuoteQualifiedIdentifier(plan.schema, plan.table),
 			strings.Join(setClauses, ", "),
 			strings.Join(whereClauses, " AND ")),
@@ -616,12 +724,23 @@ func buildSelectQuery(plan *tablePlan, afterKey bool, batchSize uint) string {
 		where = fmt.Sprintf(" WHERE (%s) > (%s)", strings.Join(keyNames, ", "), strings.Join(keyParams, ", "))
 	}
 
-	return fmt.Sprintf("SELECT t.*, %s FROM ONLY %s AS t%s ORDER BY %s LIMIT %d FOR UPDATE",
+	return fmt.Sprintf("SELECT t.*, %s FROM %s%s AS t%s ORDER BY %s LIMIT %d FOR UPDATE",
 		strings.Join(keySelect, ", "),
+		plan.onlyClause(),
 		pglib.QuoteQualifiedIdentifier(plan.schema, plan.table),
 		where,
 		strings.Join(keyNames, ", "),
 		batchSize)
+}
+
+// onlyClause keeps the queries of an ordinary table from reaching the tables
+// that inherit from it. A partitioned table is the exception, since its rows
+// are stored in its partitions.
+func (p *tablePlan) onlyClause() string {
+	if p.partitioned {
+		return ""
+	}
+	return "ONLY "
 }
 
 func keyArgs(key []string) []any {

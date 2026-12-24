@@ -1652,4 +1652,8 @@ When the column does not exist, pgstream cannot read its type. These limits appl
 - pgstream does not check unique indexes on the column.
 - `array_options` is not supported. A rule with `array_options` for a column that does not exist stops the startup.
 
+#### Rules for partitioned tables
+
+The rows of a partitioned table are stored, and replicated, under the name of the partition that holds them. At startup, pgstream copies the rules of a partitioned table to each of its partitions that exists at that time, at every level. A partition that has rules of its own keeps them. The rules are merged for each column. For a column, a partition uses its own rule if it has one. If not, it uses the rule of its nearest partitioned table that has a rule for the column, then the rule of the next table above it, up to the root. A partition that has rules for some columns gets the rules of its partitioned tables for the other columns. A partition that you create after pgstream starts does not get the rules until the next start, and pgstream does not transform its rows until then. Add a rule for the new partition before you create it, or restart pgstream after you create it.
+
 For details on how to use and configure the transformer, check the [transformer tutorial](tutorials/postgres_transformer.md).

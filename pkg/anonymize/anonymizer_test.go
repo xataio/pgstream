@@ -92,6 +92,29 @@ func TestBuildSelectQuery(t *testing.T) {
 		buildSelectQuery(plan, true, 100))
 }
 
+func TestBuildSelectQuery_partitioned(t *testing.T) {
+	t.Parallel()
+
+	plan := &tablePlan{
+		schema:      "public",
+		table:       "ev",
+		partitioned: true,
+		keyColumns:  []tableColumn{{name: "id", typeName: "bigint"}},
+	}
+
+	// a partitioned table is read together with its partitions
+	require.Equal(t,
+		`SELECT t.*, "id"::text AS __pgstream_anonymize_key_0 FROM "public"."ev" AS t ORDER BY "id" LIMIT 100 FOR UPDATE`,
+		buildSelectQuery(plan, false, 100))
+}
+
+func TestTablePlan_onlyClause(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "ONLY ", (&tablePlan{}).onlyClause())
+	require.Equal(t, "", (&tablePlan{partitioned: true}).onlyClause())
+}
+
 func TestAnonymizer_Run_TargetLock(t *testing.T) {
 	t.Parallel()
 

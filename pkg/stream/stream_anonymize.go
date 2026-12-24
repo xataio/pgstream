@@ -4,9 +4,11 @@ package stream
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
+	pglib "github.com/xataio/pgstream/internal/postgres"
 	"github.com/xataio/pgstream/pkg/anonymize"
 	loglib "github.com/xataio/pgstream/pkg/log"
 	"github.com/xataio/pgstream/pkg/otel"
@@ -90,6 +92,7 @@ func Anonymize(ctx context.Context, logger loglib.Logger, config *Config, instru
 		SourceURL:            sourceURL,
 		ReplicationSlot:      replicationSlot,
 		Columns:              tableColumns,
+		ColumnRules:          columnRuleIDs(config.Processor.Transformer.TransformerRules),
 		BatchSize:            opts.BatchSize,
 		DisableTriggers:      config.Processor.Postgres.BatchWriter.DisableTriggers,
 		SkipReplicationCheck: opts.SkipReplicationCheck,
@@ -124,6 +127,31 @@ func anonymizeRules(configured []transformer.TableRules, tableColumns []anonymiz
 		rules = append(rules, tableRules)
 	}
 	return rules, nil
+}
+
+// columnRuleIDs identifies the configured rule of each column, so that the
+// anonymizer can compare the rules of a partitioned table and of its partitions.
+func columnRuleIDs(configured []transformer.TableRules) map[pglib.SchemaTable]map[string]string {
+	ids := make(map[pglib.SchemaTable]map[string]string, len(configured))
+	for _, tableRules := range configured {
+		schema := tableRules.Schema
+		if schema == "" {
+			schema = "public"
+		}
+		table := pglib.SchemaTable{Schema: pglib.UnquoteIdentifier(schema), Table: pglib.UnquoteIdentifier(tableRules.Table)}
+		if ids[table] == nil {
+			ids[table] = make(map[string]string, len(tableRules.ColumnRules))
+		}
+		for column, rule := range tableRules.ColumnRules {
+			// json sorts the map keys, so equal rules have equal ids
+			id, err := json.Marshal(rule)
+			if err != nil {
+				id = []byte(fmt.Sprintf("%+v", rule))
+			}
+			ids[table][column] = string(id)
+		}
+	}
+	return ids
 }
 
 func findColumnRule(configured []transformer.TableRules, schema, table, column string) (transformer.TransformerRules, bool) {
