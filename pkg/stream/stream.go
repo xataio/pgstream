@@ -205,8 +205,15 @@ var (
 // it. It records which layers were applied, so a fast path that bypasses the
 // chain can tell whether bypassing it is safe.
 type processorChain struct {
-	processor processor.Processor
-	applied   []modifier
+	processor           processor.Processor
+	applied             []modifier
+	transformerReloader transformerReloader
+}
+
+// transformerReloader is the reload capability exposed by the transformer
+// layer.
+type transformerReloader interface {
+	Reload(context.Context) (bool, error)
 }
 
 // apply wraps the current processor in a new layer and records it. It is the
@@ -251,7 +258,12 @@ func addProcessorModifiers(ctx context.Context, config *Config, logger loglib.Lo
 	if config.Processor.Transformer != nil {
 		logger.Info("adding transformation layer to processor...")
 		if err := chain.apply(modifierTransformer, func(p processor.Processor) (processor.Processor, error) {
-			return newTransformerLayer(ctx, config, logger, p, instrumentation, closerAgg)
+			tr, err := newTransformerLayer(ctx, config, logger, p, instrumentation, closerAgg)
+			if err != nil {
+				return nil, err
+			}
+			chain.transformerReloader = tr
+			return tr, nil
 		}); err != nil {
 			logger.Error(err, "creating transformer layer")
 			return nil, nil, err
@@ -305,6 +317,9 @@ func newTransformerLayer(ctx context.Context, config *Config, logger loglib.Logg
 	transformerBuilder := builder.NewTransformerBuilder(builderOpts...)
 
 	opts := []transformer.Option{transformer.WithLogger(logger)}
+	if config.TransformerConfigLoader != nil {
+		opts = append(opts, transformer.WithConfigLoader(config.TransformerConfigLoader))
+	}
 	// if a source pg url is provided, use it to validate the transformer
 	pgURL := config.SourcePostgresURL()
 	if pgURL != "" {
