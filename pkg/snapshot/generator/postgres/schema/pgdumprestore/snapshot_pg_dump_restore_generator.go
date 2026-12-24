@@ -3,7 +3,6 @@
 package pgdumprestore
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -1137,8 +1136,7 @@ func ignoredReason(err error) string {
 }
 
 func (s *SnapshotGenerator) parseDump(d []byte) *dump {
-	scanner := bufio.NewScanner(bytes.NewReader(d))
-	scanner.Split(bufio.ScanLines)
+	scanner := pglib.NewLineScanner(d)
 	indicesAndConstraints := strings.Builder{}
 	filteredDump := strings.Builder{}
 	eventTriggersDump := strings.Builder{}
@@ -1549,8 +1547,7 @@ func (s *SnapshotGenerator) filterTriggers(eventTriggersDump []byte, excludedSch
 		return eventTriggersDump
 	}
 
-	scanner := bufio.NewScanner(bytes.NewReader(eventTriggersDump))
-	scanner.Split(bufio.ScanLines)
+	scanner := pglib.NewLineScanner(eventTriggersDump)
 	var filteredDump strings.Builder
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -1569,8 +1566,7 @@ func (s *SnapshotGenerator) filterTriggers(eventTriggersDump []byte, excludedSch
 }
 
 func (s *SnapshotGenerator) filterRolesDump(rolesDump []byte, keepRoles map[string]role) []byte {
-	scanner := bufio.NewScanner(bytes.NewReader(rolesDump))
-	scanner.Split(bufio.ScanLines)
+	scanner := pglib.NewLineScanner(rolesDump)
 	var filteredDump strings.Builder
 
 	skipLine := func(lineRoles []role) bool {

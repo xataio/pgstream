@@ -3,8 +3,6 @@
 package pgdumprestore
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -75,8 +73,7 @@ func newPGSnapshotWALRestore(processor processor.Processor, querier pglib.Querie
 
 // restoreToWAL restores the given dump as WAL DDL messages to be processed by the processor
 func (r *PGSnapshotWALRestore) restoreToWAL(ctx context.Context, _ pglib.PGRestoreOptions, dump []byte) (string, error) {
-	scanner := bufio.NewScanner(bytes.NewReader(dump))
-	scanner.Split(bufio.ScanLines)
+	scanner := pglib.NewLineScanner(dump)
 
 	var currentStatement strings.Builder
 	var inDollarQuote bool

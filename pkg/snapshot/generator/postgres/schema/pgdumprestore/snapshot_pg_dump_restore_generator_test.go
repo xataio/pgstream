@@ -1745,6 +1745,27 @@ func TestSnapshotGenerator_parseDump(t *testing.T) {
 	require.Equal(t, wantViewsStr, viewsStr)
 }
 
+// bufio.Scanner stops at a line over 64KB by default, which used to drop the
+// rest of the dump without an error.
+func TestSnapshotGenerator_parseDumpKeepsLinesAfterLongLine(t *testing.T) {
+	t.Parallel()
+
+	longLine := "    SELECT '" + strings.Repeat("x", 100_000) + "';"
+	dump := "CREATE FUNCTION public.f() RETURNS text\n" +
+		"    LANGUAGE sql\n" +
+		"    AS $$\n" +
+		longLine + "\n" +
+		"$$;\n\n" +
+		"CREATE TABLE public.t (\n    id integer NOT NULL\n);\n\n" +
+		"CREATE INDEX t_idx ON public.t USING btree (id);\n"
+
+	parsed := (&SnapshotGenerator{}).parseDump([]byte(dump))
+
+	require.Contains(t, string(parsed.filtered), longLine)
+	require.Contains(t, string(parsed.filtered), "CREATE TABLE public.t (")
+	require.Contains(t, string(parsed.indicesAndConstraints), "CREATE INDEX t_idx")
+}
+
 func TestSnapshotGenerator_parseDumpMovesClusterOnToConstraints(t *testing.T) {
 	t.Parallel()
 

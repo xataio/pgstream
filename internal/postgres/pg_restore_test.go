@@ -353,6 +353,19 @@ STATEMENT:  CREATE TABLE public.users (id integer);`,
 	}
 }
 
+func TestParsePgRestoreOutputErrs_longStatement(t *testing.T) {
+	t.Parallel()
+
+	output := `ERROR:  relation "a" already exists
+STATEMENT:  CREATE TABLE a AS SELECT '` + strings.Repeat("x", 100_000) + `';
+ERROR:  syntax error at or near "BAD"
+STATEMENT:  BAD;
+`
+
+	err := parsePgRestoreOutputErrs([]byte(output))
+	require.ErrorContains(t, err, `syntax error at or near "BAD"`)
+}
+
 func TestBuildRestoreError(t *testing.T) {
 	t.Parallel()
 
