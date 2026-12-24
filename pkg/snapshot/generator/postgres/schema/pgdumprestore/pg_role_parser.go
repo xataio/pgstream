@@ -3,9 +3,9 @@
 package pgdumprestore
 
 import (
-	"bufio"
-	"bytes"
 	"strings"
+
+	pglib "github.com/xataio/pgstream/internal/postgres"
 )
 
 type roleSQLParser struct{}
@@ -87,8 +87,7 @@ var (
 )
 
 func (p *roleSQLParser) extractRoleNamesFromDump(rolesDump []byte) map[string]role {
-	scanner := bufio.NewScanner(bytes.NewReader(rolesDump))
-	scanner.Split(bufio.ScanLines)
+	scanner := pglib.NewLineScanner(rolesDump)
 	var roles []role
 	for scanner.Scan() {
 		line := scanner.Text()

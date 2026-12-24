@@ -257,13 +257,23 @@ func (e *ErrRestoreStatement) Statement() string {
 	return e.Echo
 }
 
+// NewLineScanner returns a scanner over the lines of b, without the default
+// bufio.Scanner limit of 64KB per line. A dump can have longer lines, for
+// example in a function body or a comment, and the scanner would stop there and
+// drop the rest.
+func NewLineScanner(b []byte) *bufio.Scanner {
+	scanner := bufio.NewScanner(bytes.NewReader(b))
+	scanner.Buffer(nil, len(b)+1)
+	return scanner
+}
+
 func parsePgRestoreOutputErrs(out []byte) error {
 	if len(out) == 0 {
 		return nil
 	}
 
 	errs := &PGRestoreErrors{}
-	scanner := bufio.NewScanner(bytes.NewReader(out))
+	scanner := NewLineScanner(out)
 	var currentErr error
 	inStatement := false
 	for scanner.Scan() {

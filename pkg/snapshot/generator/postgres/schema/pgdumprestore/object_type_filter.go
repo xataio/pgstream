@@ -3,12 +3,11 @@
 package pgdumprestore
 
 import (
-	"bufio"
-	"bytes"
 	"regexp"
 	"strings"
 
 	"github.com/xataio/pgstream/internal/objecttype"
+	pglib "github.com/xataio/pgstream/internal/postgres"
 )
 
 // objectTypeCategory maps user-facing category names to pg_dump TOC Type values.
@@ -115,7 +114,7 @@ func (f *objectTypeFilter) filterCleanupDump(cleanupDump []byte) []byte {
 		return cleanupDump
 	}
 
-	scanner := bufio.NewScanner(bytes.NewReader(cleanupDump))
+	scanner := pglib.NewLineScanner(cleanupDump)
 	var filtered strings.Builder
 	for scanner.Scan() {
 		line := scanner.Text()
