@@ -4,9 +4,13 @@ package transformers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"sync"
+	texttemplate "text/template"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -20,6 +24,10 @@ type TemplateTransformer struct {
 	// A pgtype.Map memoises encode plans without locking, so each execution
 	// takes its own instance from the pool.
 	typeMaps *pool.Pool[*pgtype.Map]
+
+	builder TransformerBuilder
+	mu      sync.Mutex
+	nested  map[string]Transformer
 }
 
 var (
@@ -42,7 +50,14 @@ var (
 // per database. Text encoding only needs the codec, so any unused OID works.
 const templateHstoreOID = 1 << 31
 
-func NewTemplateTransformer(params ParameterValues) (*TemplateTransformer, error) {
+type TemplateOption func(*TemplateTransformer)
+
+// WithTransformerBuilder enables calls to other transformers from the template.
+func WithTransformerBuilder(builder TransformerBuilder) TemplateOption {
+	return func(t *TemplateTransformer) { t.builder = builder }
+}
+
+func NewTemplateTransformer(params ParameterValues, opts ...TemplateOption) (*TemplateTransformer, error) {
 	templateStr, found, err := FindParameter[string](params, "template")
 	if err != nil {
 		return nil, fmt.Errorf("template_transformer: template must be a string: %w", err)
@@ -51,7 +66,11 @@ func NewTemplateTransformer(params ParameterValues) (*TemplateTransformer, error
 		return nil, errTemplateMustBeProvided
 	}
 
-	tmpl, err := template.New("", templateStr)
+	t := &TemplateTransformer{nested: make(map[string]Transformer)}
+	for _, opt := range opts {
+		opt(t)
+	}
+	tmpl, err := template.NewWithFuncs("", templateStr, t.funcs)
 	if err != nil {
 		return nil, fmt.Errorf("template_transformer: error parsing template: %w", err)
 	}
@@ -61,7 +80,9 @@ func NewTemplateTransformer(params ParameterValues) (*TemplateTransformer, error
 		return nil, fmt.Errorf("template_transformer: error creating type map: %w", err)
 	}
 
-	return &TemplateTransformer{template: tmpl, typeMaps: typeMaps}, nil
+	t.template = tmpl
+	t.typeMaps = typeMaps
+	return t, nil
 }
 
 func newTemplateTypeMap() (*pgtype.Map, error) {
@@ -70,7 +91,11 @@ func newTemplateTypeMap() (*pgtype.Map, error) {
 	return m, nil
 }
 
-func (t *TemplateTransformer) Transform(_ context.Context, value Value) (any, error) {
+func (t *TemplateTransformer) Transform(ctx context.Context, value Value) (any, error) {
+	depth, _ := ctx.Value(templateDepthKey{}).(int)
+	if depth >= maxTemplateDepth {
+		return nil, fmt.Errorf("template_transformer: nesting depth exceeds %d", maxTemplateDepth)
+	}
 	typeMap, err := t.typeMaps.Acquire()
 	if err != nil {
 		return nil, fmt.Errorf("template_transformer: error acquiring type map: %w", err)
@@ -78,15 +103,87 @@ func (t *TemplateTransformer) Transform(_ context.Context, value Value) (any, er
 	defer t.typeMaps.Release(typeMap)
 
 	value.TransformValue = templateRenderable(typeMap, value.TransformValue, value.TransformType)
+	value.DynamicValues = maps.Clone(value.DynamicValues)
 	for name, dynValue := range value.DynamicValues {
 		value.DynamicValues[name] = templateRenderable(typeMap, dynValue, "")
 	}
 
 	var buf strings.Builder
-	if err := t.template.Execute(&buf, &value); err != nil {
+	session := templateSession{ctx: ctx, depth: depth, value: value}
+	if err := t.template.ExecuteWithSession(&buf, &value, session); err != nil {
 		return nil, fmt.Errorf("template_transformer: error executing template: %w", err)
 	}
 	return buf.String(), nil
+}
+
+const maxTemplateDepth = 16
+
+type templateDepthKey struct{}
+
+type templateSession struct {
+	ctx   context.Context
+	depth int
+	value Value
+}
+
+func (t *TemplateTransformer) funcs(session *template.Session) texttemplate.FuncMap {
+	call := func(args map[string]any) (any, error) {
+		return t.callTransformer(session.Data.(templateSession), args)
+	}
+	return texttemplate.FuncMap{"column_transformer": call, "call_transformer": call}
+}
+
+func (t *TemplateTransformer) callTransformer(session templateSession, args map[string]any) (any, error) {
+	if err := ValidateParameters(args, []string{"name", "parameters", "dynamic_parameters", "value"}); err != nil {
+		return nil, err
+	}
+	name, ok := args["name"].(string)
+	if !ok || name == "" {
+		return nil, fmt.Errorf("column_transformer requires a non-empty string name: %w", ErrInvalidParameters)
+	}
+	params, _, err := FindParameter[map[string]any](args, "parameters")
+	if err != nil {
+		return nil, fmt.Errorf("parameters: %w", err)
+	}
+	dynamic, _, err := FindParameter[map[string]any](args, "dynamic_parameters")
+	if err != nil {
+		return nil, fmt.Errorf("dynamic_parameters: %w", err)
+	}
+	nested, err := t.nestedTransformer(&Config{
+		Name:              TransformerType(name),
+		Parameters:        params,
+		DynamicParameters: dynamic,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if value, found := args["value"]; found {
+		session.value.TransformValue = value
+	}
+	ctx := context.WithValue(session.ctx, templateDepthKey{}, session.depth+1)
+	return nested.Transform(ctx, session.value)
+}
+
+func (t *TemplateTransformer) nestedTransformer(cfg *Config) (Transformer, error) {
+	if t.builder == nil {
+		return nil, errors.New("column_transformer requires a transformer builder")
+	}
+	// JSON sorts map keys. The row value is deliberately outside the config.
+	key, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("encoding transformer configuration: %w", err)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if nested, ok := t.nested[string(key)]; ok {
+		return nested, nil
+	}
+	nested, err := t.builder.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	t.nested[string(key)] = nested
+	return nested, nil
 }
 
 // templateRenderable converts the pgx values a snapshot row carries into the
@@ -206,7 +303,14 @@ func (t *TemplateTransformer) Uniqueness() Uniqueness {
 }
 
 func (t *TemplateTransformer) Close() error {
-	return nil
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var err error
+	for _, nested := range t.nested {
+		err = errors.Join(err, nested.Close())
+	}
+	clear(t.nested)
+	return err
 }
 
 func TemplateTransformerDefinition() *Definition {

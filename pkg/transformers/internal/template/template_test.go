@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	texttemplate "text/template"
 
 	"github.com/stretchr/testify/require"
 )
@@ -122,4 +123,21 @@ func TestTemplate_ConcurrentExecute(t *testing.T) {
 			require.LessOrEqual(t, randomInt, maxValue)
 		}
 	}
+}
+
+func TestExecuteWithSession(t *testing.T) {
+	tmpl, err := NewWithFuncs("test", `{{ . }}:{{ current }}`, func(s *Session) texttemplate.FuncMap {
+		return texttemplate.FuncMap{"current": func() any { return s.Data }}
+	})
+	require.NoError(t, err)
+
+	var buf strings.Builder
+	for _, data := range []string{"first", "second"} {
+		buf.Reset()
+		require.NoError(t, tmpl.ExecuteWithSession(&buf, "row", data))
+		require.Equal(t, "row:"+data, buf.String())
+	}
+	buf.Reset()
+	require.NoError(t, tmpl.Execute(&buf, "row"))
+	require.Equal(t, "row:<no value>", buf.String())
 }

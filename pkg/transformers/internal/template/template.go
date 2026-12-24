@@ -22,14 +22,39 @@ import (
 // Template is a text/template with the greenmask toolkit and sprig function
 // maps available to it, safe for concurrent execution.
 type Template struct {
-	pool *pool.Pool[*texttemplate.Template]
+	pool *pool.Pool[*instance]
+}
+
+type instance struct {
+	tmpl    *texttemplate.Template
+	session Session
+}
+
+// Session exposes execution data to functions on one pooled template.
+type Session struct {
+	Data any
 }
 
 // New parses text into a template named name. Parse errors are reported here
 // rather than on first execution.
 func New(name, text string) (*Template, error) {
-	p, err := pool.New(func() (*texttemplate.Template, error) {
-		return texttemplate.New(name).Funcs(funcMap()).Parse(text)
+	return NewWithFuncs(name, text)
+}
+
+// NewWithFuncs binds additional functions to each template's own session.
+func NewWithFuncs(name, text string, funcs ...func(*Session) texttemplate.FuncMap) (*Template, error) {
+	p, err := pool.New(func() (*instance, error) {
+		i := &instance{}
+		tmpl := texttemplate.New(name).Funcs(funcMap())
+		for _, bind := range funcs {
+			tmpl.Funcs(bind(&i.session))
+		}
+		parsed, err := tmpl.Parse(text)
+		if err != nil {
+			return nil, err
+		}
+		i.tmpl = parsed
+		return i, nil
 	})
 	if err != nil {
 		return nil, err
@@ -40,12 +65,21 @@ func New(name, text string) (*Template, error) {
 // Execute applies the template to data, writing the output to w. It can be
 // called concurrently.
 func (t *Template) Execute(w io.Writer, data any) error {
-	tmpl, err := t.pool.Acquire()
+	return t.ExecuteWithSession(w, data, nil)
+}
+
+// ExecuteWithSession makes sessionData available only during this execution.
+func (t *Template) ExecuteWithSession(w io.Writer, data, sessionData any) error {
+	i, err := t.pool.Acquire()
 	if err != nil {
 		return err
 	}
-	defer t.pool.Release(tmpl)
-	return tmpl.Execute(w, data)
+	defer func() {
+		i.session.Data = nil
+		t.pool.Release(i)
+	}()
+	i.session.Data = sessionData
+	return i.tmpl.Execute(w, data)
 }
 
 // funcMap returns a function map for exclusive use by a single template

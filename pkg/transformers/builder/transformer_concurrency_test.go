@@ -50,8 +50,8 @@ func TestTransformers_ConcurrentTransform(t *testing.T) {
 			// the greenmask toolkit template functions draw from state shared
 			// by the whole function map, so the template must exercise them to
 			// catch issue #1043
-			params: transformers.ParameterValues{"template": "{{ .GetValue }} - " + randomTemplateFuncs},
-			input:  "hello",
+			params: transformers.ParameterValues{"template": `{{ column_transformer (dict "name" "email") }} - ` + randomTemplateFuncs},
+			input:  "user@example.org",
 		},
 		transformers.JSON: {
 			params: transformers.ParameterValues{
