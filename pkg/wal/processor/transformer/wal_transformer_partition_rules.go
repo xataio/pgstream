@@ -110,5 +110,9 @@ func withPartitionRules(rules Rules, partitions map[pglib.SchemaTable][]pglib.Sc
 }
 
 func ruleSchemaTable(schema, table string) pglib.SchemaTable {
+	// a rule without a schema is a rule for the public schema
+	if schema == "" {
+		schema = publicSchema
+	}
 	return pglib.SchemaTable{Schema: pglib.UnquoteIdentifier(schema), Table: pglib.UnquoteIdentifier(table)}
 }

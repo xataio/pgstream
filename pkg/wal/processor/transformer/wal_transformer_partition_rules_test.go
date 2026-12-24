@@ -193,6 +193,20 @@ func TestWithPartitionRules_nestedPartitions(t *testing.T) {
 	}
 }
 
+func TestWithPartitionRules_defaultSchema(t *testing.T) {
+	t.Parallel()
+
+	partitions := map[pglib.SchemaTable][]pglib.SchemaTable{
+		{Schema: "public", Table: "ev"}: {{Schema: "public", Table: "ev_a"}},
+	}
+	rules := Rules{Transformers: []TableRules{{Table: "ev", ColumnRules: map[string]TransformerRules{"email": {Name: "literal_string"}}}}}
+
+	got := withPartitionRules(rules, partitions)
+	require.Len(t, got.Transformers, 2)
+	require.Equal(t, "ev_a", got.Transformers[1].Table)
+	require.Contains(t, got.Transformers[1].ColumnRules, "email")
+}
+
 func TestPostgresTransformerParser_addPartitionRules(t *testing.T) {
 	t.Parallel()
 

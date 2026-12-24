@@ -3,9 +3,9 @@
 package postgres
 
 import (
-	"slices"
 	"context"
 	"fmt"
+	"slices"
 )
 
 // SchemaTable is a table name qualified with its schema. Both names are the
