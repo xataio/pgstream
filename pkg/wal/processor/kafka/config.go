@@ -31,10 +31,11 @@ const (
 	// ordering per table, but not across tables in the same schema.
 	PartitionKeyTable PartitionKey = "table"
 	// PartitionKeyPrimaryKey keys messages by schema qualified table name and
-	// the event primary key values. Events for a given row are routed to the
-	// same partition, which guarantees ordering per row, but not across rows
-	// or against DDL events. Events without an identifiable primary key
-	// degrade to table keying.
+	// the event primary key values. Events with the same primary key values are
+	// routed to the same partition, which guarantees ordering between them, but
+	// not across rows, against DDL events, or across an update that changes the
+	// primary key of a row. Events without an identifiable primary key degrade
+	// to table keying.
 	PartitionKeyPrimaryKey PartitionKey = "primary_key"
 )
 
