@@ -88,10 +88,30 @@ func (a *dmlAdapter) walDataToQueries(d *wal.Data, schemaInfo schemaInfo) ([]*qu
 }
 
 func (a *dmlAdapter) buildTruncateQuery(d *wal.Data) *query {
-	return &query{
-		table:  d.Table,
-		schema: d.Schema,
-		sql:    fmt.Sprintf("TRUNCATE %s", quotedTableName(d.Schema, d.Table)),
+	return a.buildTruncateQueries([]*wal.Data{d})[0]
+}
+
+// buildTruncateQueries builds one TRUNCATE statement for every table in ds,
+// in order and without duplicates: a repeated table makes Postgres reject
+// the statement, and truncating a table a foreign key references requires
+// the referencing tables in the same statement.
+func (a *dmlAdapter) buildTruncateQueries(ds []*wal.Data) []*query {
+	seen := make(map[[2]string]struct{}, len(ds))
+	names := make([]string, 0, len(ds))
+	for _, d := range ds {
+		key := [2]string{d.Schema, d.Table}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		names = append(names, quotedTableName(d.Schema, d.Table))
+	}
+	return []*query{
+		{
+			table:  ds[0].Table,
+			schema: ds[0].Schema,
+			sql:    fmt.Sprintf("TRUNCATE %s", strings.Join(names, ", ")),
+		},
 	}
 }
 
