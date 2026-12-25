@@ -201,6 +201,14 @@ func TestBatchWriter_sendBatch(t *testing.T) {
 		}}
 	}
 
+	truncateMsg := func(schema, table string) *walMessage {
+		return &walMessage{data: &wal.Data{
+			Action: "T",
+			Schema: schema,
+			Table:  table,
+		}}
+	}
+
 	// recordingConn captures the statements a case executes in order, so a case
 	// can assert on how the batch was split rather than only on the error.
 	recordingConn := func(executed *[]string) *pgmocks.Querier {
@@ -219,6 +227,7 @@ func TestBatchWriter_sendBatch(t *testing.T) {
 	}
 
 	var runBoundarySQL, updateRunSQL []string
+	var truncateCoalesceSQL, truncateCrossSchemaSQL, truncateDedupSQL, truncateSplitSQL []string
 	var missingSchemaCheckpointed bool
 
 	tests := []struct {
@@ -384,6 +393,75 @@ func TestBatchWriter_sendBatch(t *testing.T) {
 					require.Contains(t, sql, "UPDATE")
 					require.Contains(t, sql, "WHERE")
 				}
+			},
+			wantErr: nil,
+		},
+		{
+			// wal2json reports a multi-table TRUNCATE as one T event per
+			// table. Sent as separate statements, Postgres refuses the
+			// first with 0A000 when a foreign key references its table
+			// (#1285), so consecutive T events must land in one statement.
+			name:       "ok - consecutive truncates coalesce into one statement",
+			pgconn:     recordingConn(&truncateCoalesceSQL),
+			adapter:    &mockAdapter{},
+			dmlAdapter: mustNewDMLAdapter(t),
+			batch: batch.NewBatch([]*walMessage{
+				truncateMsg("public", "parent"),
+				truncateMsg("public", "child"),
+			}, []wal.CommitPosition{testCommitPosition}),
+
+			assert: func(t *testing.T) {
+				require.Equal(t, []string{`TRUNCATE "public"."parent", "public"."child"`}, truncateCoalesceSQL)
+			},
+			wantErr: nil,
+		},
+		{
+			name:       "ok - consecutive truncates across schemas coalesce into one statement",
+			pgconn:     recordingConn(&truncateCrossSchemaSQL),
+			adapter:    &mockAdapter{},
+			dmlAdapter: mustNewDMLAdapter(t),
+			batch: batch.NewBatch([]*walMessage{
+				truncateMsg("public", "parent"),
+				truncateMsg("other", "child"),
+			}, []wal.CommitPosition{testCommitPosition}),
+
+			assert: func(t *testing.T) {
+				require.Equal(t, []string{`TRUNCATE "public"."parent", "other"."child"`}, truncateCrossSchemaSQL)
+			},
+			wantErr: nil,
+		},
+		{
+			name:       "ok - duplicate truncate of one table is deduplicated in the statement",
+			pgconn:     recordingConn(&truncateDedupSQL),
+			adapter:    &mockAdapter{},
+			dmlAdapter: mustNewDMLAdapter(t),
+			batch: batch.NewBatch([]*walMessage{
+				truncateMsg("public", "parent"),
+				truncateMsg("public", "child"),
+				truncateMsg("public", "parent"),
+			}, []wal.CommitPosition{testCommitPosition}),
+
+			assert: func(t *testing.T) {
+				require.Equal(t, []string{`TRUNCATE "public"."parent", "public"."child"`}, truncateDedupSQL)
+			},
+			wantErr: nil,
+		},
+		{
+			name:       "ok - truncates separated by DML are not coalesced across it",
+			pgconn:     recordingConn(&truncateSplitSQL),
+			adapter:    &mockAdapter{},
+			dmlAdapter: mustNewDMLAdapter(t),
+			batch: batch.NewBatch([]*walMessage{
+				truncateMsg("public", "parent"),
+				deleteMsg(float64(1)),
+				truncateMsg("public", "child"),
+			}, []wal.CommitPosition{testCommitPosition}),
+
+			assert: func(t *testing.T) {
+				require.Len(t, truncateSplitSQL, 3, "expected truncate, delete, truncate")
+				require.Equal(t, `TRUNCATE "public"."parent"`, truncateSplitSQL[0])
+				require.Contains(t, truncateSplitSQL[1], "DELETE FROM")
+				require.Equal(t, `TRUNCATE "public"."child"`, truncateSplitSQL[2])
 			},
 			wantErr: nil,
 		},

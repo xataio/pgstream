@@ -176,8 +176,12 @@ func (w *BatchWriter) sendBatch(ctx context.Context, b *batch.Batch[*walMessage]
 				continue
 			}
 
-			// check if this message continues the current run
-			if len(currentRun) > 0 && (msg.data.Schema != runSchema || msg.data.Table != runTable || msg.data.Action != runAction) {
+			// Check if this message continues the current run. Consecutive
+			// truncates continue the run across tables and schemas: they
+			// become one TRUNCATE statement, which Postgres requires when
+			// a foreign key references one of the truncated tables.
+			if len(currentRun) > 0 && (msg.data.Action != runAction ||
+				(runAction != "T" && (msg.data.Schema != runSchema || msg.data.Table != runTable))) {
 				if err := flushRun(); err != nil {
 					return err
 				}
@@ -276,8 +280,14 @@ func (w *BatchWriter) buildCoalescedQueries(run []*walMessage) ([]*query, error)
 			events[i] = m.data
 		}
 		return w.dmlAdapter.buildBulkInsertQueries(events, run[0].schemaInfo), nil
+	case "T":
+		events := make([]*wal.Data, len(run))
+		for i, m := range run {
+			events[i] = m.data
+		}
+		return w.dmlAdapter.buildTruncateQueries(events), nil
 	default:
-		// UPDATE, TRUNCATE, and anything else: individual queries
+		// UPDATE and anything else: individual queries
 		queries := make([]*query, 0, len(run))
 		for _, m := range run {
 			qs, err := w.dmlAdapter.walDataToQueries(m.data, m.schemaInfo)
