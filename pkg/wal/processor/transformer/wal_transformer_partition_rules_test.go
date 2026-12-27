@@ -87,10 +87,10 @@ func TestWithPartitionRules_nestedPartitions(t *testing.T) {
 
 	st := func(table string) pglib.SchemaTable { return pglib.SchemaTable{Schema: "public", Table: table} }
 	rule := func(name string) TransformerRules { return TransformerRules{Name: name} }
-	cols := func(kv ...any) map[string]TransformerRules {
+	cols := func(kv ...string) map[string]TransformerRules {
 		out := map[string]TransformerRules{}
 		for i := 0; i < len(kv); i += 2 {
-			out[kv[i].(string)] = rule(kv[i+1].(string))
+			out[kv[i]] = rule(kv[i+1])
 		}
 		return out
 	}
