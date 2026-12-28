@@ -4,7 +4,9 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/lib/pq"
 	"github.com/xataio/pgstream/internal/postgres"
@@ -13,7 +15,10 @@ import (
 )
 
 type Store struct {
-	conn postgres.Querier
+	conn   postgres.Querier
+	lockMu sync.Mutex
+	// shortcut: a lost lock session is not detected during a run, watch it like the target write lock when that matters
+	lockConn postgres.Querier
 }
 
 const queryLimit = 1000
@@ -33,19 +38,39 @@ func New(ctx context.Context, url string) (*Store, error) {
 		return nil, fmt.Errorf("creating snapshots table: %w", err)
 	}
 
+	s.lockConn, err = conn.HijackConn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("opening snapshot request lock connection: %w", err)
+	}
+
 	return s, nil
 }
 
 func (s *Store) Close() error {
-	return s.conn.Close(context.Background())
+	return errors.Join(s.lockConn.Close(context.Background()), s.conn.Close(context.Background()))
 }
 
 func (s *Store) CreateSnapshotRequest(ctx context.Context, req *snapshot.Request) error {
-	query := fmt.Sprintf(`INSERT INTO %s (schema_name, table_names, created_at, updated_at, status, mode)
-	VALUES($1, $2, now(), now(),'requested', $3)`, snapshotsTable())
-	_, err := s.conn.Exec(ctx, query, req.Schema, pq.StringArray(req.Tables), req.GetMode())
+	interruptedQuery := fmt.Sprintf(`UPDATE %s SET status = 'completed', updated_at = now(),
+	errors = jsonb_build_object('schema', schema_name, 'snapshot', jsonb_build_array('the snapshot was interrupted'))
+	WHERE schema_name = $1 and table_names = $2 and status != 'completed' and pg_try_advisory_xact_lock(tableoid::int4, req_id)`, snapshotsTable())
+	_, err := s.conn.Exec(ctx, interruptedQuery, req.Schema, pq.StringArray(req.Tables))
 	if err != nil {
-		return fmt.Errorf("error creating snapshot request: %w", err)
+		return fmt.Errorf("error closing interrupted snapshot request: %w", err)
+	}
+
+	query := fmt.Sprintf(`WITH request AS (
+	INSERT INTO %s (schema_name, table_names, created_at, updated_at, status, mode)
+	VALUES($1, $2, now(), now(),'requested', $3) ON CONFLICT DO NOTHING RETURNING tableoid::int4 AS table_id, req_id)
+	SELECT req_id FROM request WHERE pg_try_advisory_lock(table_id, req_id)`, snapshotsTable())
+	s.lockMu.Lock()
+	defer s.lockMu.Unlock()
+	err = s.lockConn.QueryRow(ctx, []any{&req.ID}, query, req.Schema, pq.StringArray(req.Tables), req.GetMode())
+	if errors.Is(err, postgres.ErrNoRows) {
+		err = store.ErrRequestOpen
+	}
+	if err != nil {
+		return fmt.Errorf("error creating snapshot request for schema %q: %w", req.Schema, err)
 	}
 
 	return nil
@@ -53,17 +78,20 @@ func (s *Store) CreateSnapshotRequest(ctx context.Context, req *snapshot.Request
 
 func (s *Store) UpdateSnapshotRequest(ctx context.Context, req *snapshot.Request) error {
 	query := fmt.Sprintf(`UPDATE %s SET status = $1, errors = $2, updated_at = now()
-	WHERE schema_name = $3 and table_names = $4 and mode = $5 and status != 'completed'`, snapshotsTable())
-	_, err := s.conn.Exec(ctx, query, req.Status, req.Errors, req.Schema, pq.StringArray(req.Tables), req.GetMode())
+	WHERE req_id = $3 and errors IS NULL`, snapshotsTable())
+	tag, err := s.conn.Exec(ctx, query, req.Status, req.Errors, req.ID)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = store.ErrRequestInterrupted
+	}
 	if err != nil {
-		return fmt.Errorf("error updating snapshot request: %w", err)
+		return fmt.Errorf("error updating snapshot request for schema %q: %w", req.Schema, err)
 	}
 
 	return nil
 }
 
 func (s *Store) GetSnapshotRequestsByStatus(ctx context.Context, status snapshot.Status) ([]*snapshot.Request, error) {
-	query := fmt.Sprintf(`SELECT schema_name,table_names,status,mode,errors FROM %s
+	query := fmt.Sprintf(`SELECT req_id,schema_name,table_names,status,mode,errors FROM %s
 	WHERE status = $1 ORDER BY req_id ASC LIMIT %d`, snapshotsTable(), queryLimit)
 	rows, err := s.conn.Query(ctx, query, status)
 	if err != nil {
@@ -74,7 +102,7 @@ func (s *Store) GetSnapshotRequestsByStatus(ctx context.Context, status snapshot
 	snapshotRequests := []*snapshot.Request{}
 	for rows.Next() {
 		req := &snapshot.Request{}
-		if err := rows.Scan(&req.Schema, &req.Tables, &req.Status, &req.Mode, &req.Errors); err != nil {
+		if err := rows.Scan(&req.ID, &req.Schema, &req.Tables, &req.Status, &req.Mode, &req.Errors); err != nil {
 			return nil, fmt.Errorf("scanning snapshot row: %w", err)
 		}
 
@@ -85,7 +113,7 @@ func (s *Store) GetSnapshotRequestsByStatus(ctx context.Context, status snapshot
 }
 
 func (s *Store) GetSnapshotRequestsBySchema(ctx context.Context, schema string) ([]*snapshot.Request, error) {
-	query := fmt.Sprintf(`SELECT schema_name,table_names,status,mode,errors FROM %s
+	query := fmt.Sprintf(`SELECT req_id,schema_name,table_names,status,mode,errors FROM %s
 	WHERE schema_name = $1 ORDER BY req_id ASC LIMIT %d`, snapshotsTable(), queryLimit)
 	rows, err := s.conn.Query(ctx, query, schema)
 	if err != nil {
@@ -96,7 +124,7 @@ func (s *Store) GetSnapshotRequestsBySchema(ctx context.Context, schema string) 
 	snapshotRequests := []*snapshot.Request{}
 	for rows.Next() {
 		req := &snapshot.Request{}
-		if err := rows.Scan(&req.Schema, &req.Tables, &req.Status, &req.Mode, &req.Errors); err != nil {
+		if err := rows.Scan(&req.ID, &req.Schema, &req.Tables, &req.Status, &req.Mode, &req.Errors); err != nil {
 			return nil, fmt.Errorf("scanning snapshot request row: %w", err)
 		}
 

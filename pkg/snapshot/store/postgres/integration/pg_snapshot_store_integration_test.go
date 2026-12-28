@@ -196,6 +196,65 @@ func Test_SnapshotStore_RepeatedInitIsIdempotent(t *testing.T) {
 	require.Error(t, s.CreateSnapshotRequest(ctx, req))
 }
 
+func Test_SnapshotStore_InterruptedRequest(t *testing.T) {
+	if os.Getenv("PGSTREAM_INTEGRATION_TESTS") == "" {
+		t.Skip("skipping integration test...")
+	}
+
+	const schema = "interrupted"
+	ctx := context.Background()
+	clearRequests(t, schema)
+
+	newStore := func() *pgstore.Store {
+		s, err := pgstore.New(ctx, sharedPGURL+"&pool_max_conns=1")
+		require.NoError(t, err)
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	newRequest := func() *snapshot.Request {
+		return &snapshot.Request{Schema: schema, Tables: []string{"a", "b"}}
+	}
+
+	owner, ownerReq := newStore(), newRequest()
+	require.NoError(t, owner.CreateSnapshotRequest(ctx, ownerReq))
+	require.ErrorIs(t, newStore().CreateSnapshotRequest(ctx, newRequest()), store.ErrRequestOpen)
+
+	conn, err := pglib.NewConn(ctx, sharedPGURL)
+	require.NoError(t, err)
+	defer conn.Close(ctx)
+	var terminated bool
+	err = conn.QueryRow(ctx, []any{&terminated}, `SELECT pg_terminate_backend(pid, 10000) FROM pg_locks
+	WHERE locktype = 'advisory' AND classid = 'pgstream.snapshot_requests'::regclass AND objid = $1`, ownerReq.ID)
+	require.NoError(t, err)
+	require.True(t, terminated)
+
+	const retries = 10
+	stores := []*pgstore.Store{newStore(), newStore()}
+	errs := make(chan error, retries)
+	for i := range retries {
+		go func() { errs <- stores[i%len(stores)].CreateSnapshotRequest(ctx, newRequest()) }()
+	}
+	created := 0
+	for range retries {
+		if err := <-errs; err != nil {
+			require.ErrorIs(t, err, store.ErrRequestOpen)
+			continue
+		}
+		created++
+	}
+	require.Equal(t, 1, created)
+
+	ownerReq.MarkCompleted(schema, nil)
+	require.ErrorIs(t, owner.UpdateSnapshotRequest(ctx, ownerReq), store.ErrRequestInterrupted)
+
+	requests, err := owner.GetSnapshotRequestsBySchema(ctx, schema)
+	require.NoError(t, err)
+	require.Len(t, requests, 2)
+	require.Equal(t, ownerReq.ID, requests[0].ID)
+	require.True(t, requests[0].HasFailed())
+	require.Equal(t, snapshot.StatusRequested, requests[1].Status)
+}
+
 // clearRequests arranges for the rows a test inserted into the shared database
 // to be removed once it finishes, so that a repeated run (go test -count=2, a
 // -race rerun) starts from the same state as the first. Without it the second

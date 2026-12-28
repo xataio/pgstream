@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 	pglib "github.com/xataio/pgstream/internal/postgres"
@@ -38,19 +39,29 @@ func TestStore_CreateSnapshotRequest(t *testing.T) {
 			name: "ok",
 			querier: &postgresmocks.Querier{
 				ExecFn: func(ctx context.Context, _ uint, s string, a ...any) (pglib.CommandTag, error) {
-					wantQuery := fmt.Sprintf(`INSERT INTO %s (schema_name, table_names, created_at, updated_at, status, mode)
-	VALUES($1, $2, now(), now(),'requested', $3)`, snapshotsTable())
+					wantQuery := fmt.Sprintf(`UPDATE %s SET status = 'completed', updated_at = now(),
+	errors = jsonb_build_object('schema', schema_name, 'snapshot', jsonb_build_array('the snapshot was interrupted'))
+	WHERE schema_name = $1 and table_names = $2 and status != 'completed' and pg_try_advisory_xact_lock(tableoid::int4, req_id)`, snapshotsTable())
+					require.Equal(t, wantQuery, s)
+					require.Equal(t, []any{testSchema, pq.StringArray(testTables)}, a)
+					return pglib.CommandTag{}, nil
+				},
+				QueryRowFn: func(ctx context.Context, dest []any, s string, a ...any) error {
+					wantQuery := fmt.Sprintf(`WITH request AS (
+	INSERT INTO %s (schema_name, table_names, created_at, updated_at, status, mode)
+	VALUES($1, $2, now(), now(),'requested', $3) ON CONFLICT DO NOTHING RETURNING tableoid::int4 AS table_id, req_id)
+	SELECT req_id FROM request WHERE pg_try_advisory_lock(table_id, req_id)`, snapshotsTable())
 					require.Equal(t, wantQuery, s)
 					wantAttr := []any{testSchema, pq.StringArray(testTables), snapshot.RequestModeData}
 					require.Equal(t, wantAttr, a)
-					return pglib.CommandTag{}, nil
+					return nil
 				},
 			},
 
 			wantErr: nil,
 		},
 		{
-			name: "error - creating snapshot",
+			name: "error - closing interrupted request",
 			querier: &postgresmocks.Querier{
 				ExecFn: func(ctx context.Context, _ uint, s string, a ...any) (pglib.CommandTag, error) {
 					return pglib.CommandTag{}, errTest
@@ -59,6 +70,32 @@ func TestStore_CreateSnapshotRequest(t *testing.T) {
 
 			wantErr: errTest,
 		},
+		{
+			name: "error - creating snapshot",
+			querier: &postgresmocks.Querier{
+				ExecFn: func(ctx context.Context, _ uint, s string, a ...any) (pglib.CommandTag, error) {
+					return pglib.CommandTag{}, nil
+				},
+				QueryRowFn: func(ctx context.Context, dest []any, s string, a ...any) error {
+					return errTest
+				},
+			},
+
+			wantErr: errTest,
+		},
+		{
+			name: "error - request open in another process",
+			querier: &postgresmocks.Querier{
+				ExecFn: func(ctx context.Context, _ uint, s string, a ...any) (pglib.CommandTag, error) {
+					return pglib.CommandTag{}, nil
+				},
+				QueryRowFn: func(ctx context.Context, dest []any, s string, a ...any) error {
+					return pglib.ErrNoRows
+				},
+			},
+
+			wantErr: store.ErrRequestOpen,
+		},
 	}
 
 	for _, tc := range tests {
@@ -66,7 +103,8 @@ func TestStore_CreateSnapshotRequest(t *testing.T) {
 			t.Parallel()
 
 			store := &Store{
-				conn: tc.querier,
+				conn:     tc.querier,
+				lockConn: tc.querier,
 			}
 			err := store.CreateSnapshotRequest(context.Background(), testSnapshotRequest)
 			require.ErrorIs(t, err, tc.wantErr)
@@ -80,6 +118,7 @@ func TestStore_UpdateSnapshotRequest(t *testing.T) {
 	testSchema := "test-schema"
 	testTables := []string{"test-table-1", "test-table-2"}
 	testSnapshotRequest := snapshot.Request{
+		ID:     7,
 		Schema: testSchema,
 		Tables: testTables,
 		Status: snapshot.StatusInProgress,
@@ -100,11 +139,11 @@ func TestStore_UpdateSnapshotRequest(t *testing.T) {
 			querier: &postgresmocks.Querier{
 				ExecFn: func(ctx context.Context, _ uint, s string, a ...any) (pglib.CommandTag, error) {
 					wantQuery := fmt.Sprintf(`UPDATE %s SET status = $1, errors = $2, updated_at = now()
-	WHERE schema_name = $3 and table_names = $4 and mode = $5 and status != 'completed'`,
+	WHERE req_id = $3 and errors IS NULL`,
 						snapshotsTable())
 					require.Equal(t, wantQuery, s)
-					require.Equal(t, []any{snapshot.StatusInProgress, (*snapshot.SchemaErrors)(nil), testSchema, pq.StringArray(testTables), snapshot.RequestModeData}, a)
-					return pglib.CommandTag{}, nil
+					require.Equal(t, []any{snapshot.StatusInProgress, (*snapshot.SchemaErrors)(nil), 7}, a)
+					return pglib.CommandTag{CommandTag: pgconn.NewCommandTag("UPDATE 1")}, nil
 				},
 			},
 			req: &testSnapshotRequest,
@@ -116,11 +155,11 @@ func TestStore_UpdateSnapshotRequest(t *testing.T) {
 			querier: &postgresmocks.Querier{
 				ExecFn: func(ctx context.Context, _ uint, s string, a ...any) (pglib.CommandTag, error) {
 					wantQuery := fmt.Sprintf(`UPDATE %s SET status = $1, errors = $2, updated_at = now()
-	WHERE schema_name = $3 and table_names = $4 and mode = $5 and status != 'completed'`,
+	WHERE req_id = $3 and errors IS NULL`,
 						snapshotsTable())
 					require.Equal(t, wantQuery, s)
-					require.Equal(t, []any{snapshot.StatusInProgress, testSchemaErr, testSchema, pq.StringArray(testTables), snapshot.RequestModeData}, a)
-					return pglib.CommandTag{}, nil
+					require.Equal(t, []any{snapshot.StatusInProgress, testSchemaErr, 7}, a)
+					return pglib.CommandTag{CommandTag: pgconn.NewCommandTag("UPDATE 1")}, nil
 				},
 			},
 			req: func() *snapshot.Request {
@@ -130,6 +169,17 @@ func TestStore_UpdateSnapshotRequest(t *testing.T) {
 			}(),
 
 			wantErr: nil,
+		},
+		{
+			name: "error - request interrupted by another process",
+			querier: &postgresmocks.Querier{
+				ExecFn: func(ctx context.Context, _ uint, s string, a ...any) (pglib.CommandTag, error) {
+					return pglib.CommandTag{CommandTag: pgconn.NewCommandTag("UPDATE 0")}, nil
+				},
+			},
+			req: &testSnapshotRequest,
+
+			wantErr: store.ErrRequestInterrupted,
 		},
 		{
 			name: "error - updating snapshot",
@@ -164,6 +214,7 @@ func TestStore_GetSnapshotRequestsBySchema(t *testing.T) {
 	testTables := []string{"test-table-1", "test-table-2"}
 	errTest := errors.New("oh noes")
 	testSnapshotRequest := snapshot.Request{
+		ID:     7,
 		Schema: testSchema,
 		Tables: testTables,
 		Status: snapshot.StatusInProgress,
@@ -182,7 +233,7 @@ func TestStore_GetSnapshotRequestsBySchema(t *testing.T) {
 			name: "ok - no results",
 			querier: &postgresmocks.Querier{
 				QueryFn: func(ctx context.Context, _ uint, query string, args ...any) (pglib.Rows, error) {
-					wantQuery := fmt.Sprintf(`SELECT schema_name,table_names,status,mode,errors FROM %s
+					wantQuery := fmt.Sprintf(`SELECT req_id,schema_name,table_names,status,mode,errors FROM %s
 	WHERE schema_name = $1 ORDER BY req_id ASC LIMIT %d`, snapshotsTable(), queryLimit)
 					require.Equal(t, []any{testSchema}, args)
 					require.Equal(t, wantQuery, query)
@@ -200,7 +251,7 @@ func TestStore_GetSnapshotRequestsBySchema(t *testing.T) {
 			name: "ok",
 			querier: &postgresmocks.Querier{
 				QueryFn: func(ctx context.Context, _ uint, query string, args ...any) (pglib.Rows, error) {
-					wantQuery := fmt.Sprintf(`SELECT schema_name,table_names,status,mode,errors FROM %s
+					wantQuery := fmt.Sprintf(`SELECT req_id,schema_name,table_names,status,mode,errors FROM %s
 	WHERE schema_name = $1 ORDER BY req_id ASC LIMIT %d`, snapshotsTable(), queryLimit)
 					require.Equal(t, []any{testSchema}, args)
 					require.Equal(t, wantQuery, query)
@@ -208,24 +259,28 @@ func TestStore_GetSnapshotRequestsBySchema(t *testing.T) {
 						CloseFn: func() {},
 						NextFn:  func(i uint) bool { return i == 1 },
 						ScanFn: func(i uint, dest ...any) error {
-							require.Len(t, dest, 5)
-							schemaName, ok := dest[0].(*string)
+							require.Len(t, dest, 6)
+							id, ok := dest[0].(*int)
+							require.True(t, ok)
+							*id = testSnapshotRequest.ID
+
+							schemaName, ok := dest[1].(*string)
 							require.True(t, ok)
 							*schemaName = testSchema
 
-							tableNames, ok := dest[1].(*[]string)
+							tableNames, ok := dest[2].(*[]string)
 							require.True(t, ok)
 							*tableNames = testTables
 
-							status, ok := dest[2].(*snapshot.Status)
+							status, ok := dest[3].(*snapshot.Status)
 							require.True(t, ok)
 							*status = testSnapshotRequest.Status
 
-							mode, ok := dest[3].(*snapshot.RequestMode)
+							mode, ok := dest[4].(*snapshot.RequestMode)
 							require.True(t, ok)
 							*mode = testSnapshotRequest.Mode
 
-							errs, ok := dest[4].(**snapshot.SchemaErrors)
+							errs, ok := dest[5].(**snapshot.SchemaErrors)
 							require.True(t, ok)
 							*errs = testSnapshotRequest.Errors
 							return nil
@@ -254,7 +309,7 @@ func TestStore_GetSnapshotRequestsBySchema(t *testing.T) {
 			name: "error - scanning row",
 			querier: &postgresmocks.Querier{
 				QueryFn: func(ctx context.Context, _ uint, query string, args ...any) (pglib.Rows, error) {
-					wantQuery := fmt.Sprintf(`SELECT schema_name,table_names,status,mode,errors FROM %s
+					wantQuery := fmt.Sprintf(`SELECT req_id,schema_name,table_names,status,mode,errors FROM %s
 	WHERE schema_name = $1 ORDER BY req_id ASC LIMIT %d`, snapshotsTable(), queryLimit)
 					require.Equal(t, []any{testSchema}, args)
 					require.Equal(t, wantQuery, query)
@@ -294,6 +349,7 @@ func TestStore_GetSnapshotRequestsByStatus(t *testing.T) {
 	testTables := []string{"test-table-1", "test-table-2"}
 	errTest := errors.New("oh noes")
 	testSnapshotRequest := snapshot.Request{
+		ID:     7,
 		Schema: testSchema,
 		Tables: testTables,
 		Status: snapshot.StatusInProgress,
@@ -312,7 +368,7 @@ func TestStore_GetSnapshotRequestsByStatus(t *testing.T) {
 			name: "ok - no results",
 			querier: &postgresmocks.Querier{
 				QueryFn: func(ctx context.Context, _ uint, query string, args ...any) (pglib.Rows, error) {
-					wantQuery := fmt.Sprintf(`SELECT schema_name,table_names,status,mode,errors FROM %s
+					wantQuery := fmt.Sprintf(`SELECT req_id,schema_name,table_names,status,mode,errors FROM %s
 	WHERE status = $1 ORDER BY req_id ASC LIMIT %d`, snapshotsTable(), queryLimit)
 					require.Equal(t, wantQuery, query)
 					require.Equal(t, []any{snapshot.StatusInProgress}, args)
@@ -330,7 +386,7 @@ func TestStore_GetSnapshotRequestsByStatus(t *testing.T) {
 			name: "ok",
 			querier: &postgresmocks.Querier{
 				QueryFn: func(ctx context.Context, _ uint, query string, args ...any) (pglib.Rows, error) {
-					wantQuery := fmt.Sprintf(`SELECT schema_name,table_names,status,mode,errors FROM %s
+					wantQuery := fmt.Sprintf(`SELECT req_id,schema_name,table_names,status,mode,errors FROM %s
 	WHERE status = $1 ORDER BY req_id ASC LIMIT %d`, snapshotsTable(), queryLimit)
 					require.Equal(t, wantQuery, query)
 					require.Equal(t, []any{snapshot.StatusInProgress}, args)
@@ -338,24 +394,28 @@ func TestStore_GetSnapshotRequestsByStatus(t *testing.T) {
 						CloseFn: func() {},
 						NextFn:  func(i uint) bool { return i == 1 },
 						ScanFn: func(i uint, dest ...any) error {
-							require.Len(t, dest, 5)
-							schemaName, ok := dest[0].(*string)
+							require.Len(t, dest, 6)
+							id, ok := dest[0].(*int)
+							require.True(t, ok)
+							*id = testSnapshotRequest.ID
+
+							schemaName, ok := dest[1].(*string)
 							require.True(t, ok)
 							*schemaName = testSchema
 
-							tableNames, ok := dest[1].(*[]string)
+							tableNames, ok := dest[2].(*[]string)
 							require.True(t, ok)
 							*tableNames = testTables
 
-							status, ok := dest[2].(*snapshot.Status)
+							status, ok := dest[3].(*snapshot.Status)
 							require.True(t, ok)
 							*status = testSnapshotRequest.Status
 
-							mode, ok := dest[3].(*snapshot.RequestMode)
+							mode, ok := dest[4].(*snapshot.RequestMode)
 							require.True(t, ok)
 							*mode = testSnapshotRequest.Mode
 
-							errs, ok := dest[4].(**snapshot.SchemaErrors)
+							errs, ok := dest[5].(**snapshot.SchemaErrors)
 							require.True(t, ok)
 							*errs = testSnapshotRequest.Errors
 							return nil
@@ -384,7 +444,7 @@ func TestStore_GetSnapshotRequestsByStatus(t *testing.T) {
 			name: "error - scanning row",
 			querier: &postgresmocks.Querier{
 				QueryFn: func(ctx context.Context, _ uint, query string, args ...any) (pglib.Rows, error) {
-					wantQuery := fmt.Sprintf(`SELECT schema_name,table_names,status,mode,errors FROM %s
+					wantQuery := fmt.Sprintf(`SELECT req_id,schema_name,table_names,status,mode,errors FROM %s
 	WHERE status = $1 ORDER BY req_id ASC LIMIT %d`, snapshotsTable(), queryLimit)
 					require.Equal(t, wantQuery, query)
 					require.Equal(t, []any{snapshot.StatusInProgress}, args)
