@@ -236,6 +236,15 @@ func TestAnonymize_Integration(t *testing.T) {
 		require.NoError(t, release2())
 	})
 
+	t.Run("takes the lock with a target URL that only the connection pools accept", func(t *testing.T) {
+		_, err := targetConn.Exec(ctx, "CREATE ROLE lock_test LOGIN PASSWORD '/pass'")
+		require.NoError(t, err)
+
+		lock, err := pglib.AcquireTargetWriteLock(ctx, "postgres://lock_test:/pass@"+parsedURL.Host+"/target?sslmode=disable&pool_max_conns=5", true)
+		require.NoError(t, err)
+		require.NoError(t, lock.Release(ctx))
+	})
+
 	t.Run("stops pgstream when anonymize takes a lost lock", func(t *testing.T) {
 		defaultInterval := targetLockCheckInterval
 		targetLockCheckInterval = 50 * time.Millisecond

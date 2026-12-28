@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The key of the target write lock. It uses the two key form of the advisory
@@ -76,10 +78,15 @@ func (l *TargetWriteLock) Release(ctx context.Context) error {
 }
 
 func (l *TargetWriteLock) acquire(ctx context.Context) error {
-	conn, err := NewConn(ctx, l.url)
+	pgCfg, err := newConnPoolConfig(l.url)
 	if err != nil {
 		return err
 	}
+	pgConn, err := pgx.ConnectConfig(ctx, pgCfg.ConnConfig)
+	if err != nil {
+		return fmt.Errorf("failed to connect to postgres: %w", MapError(err))
+	}
+	conn := &Conn{conn: pgConn}
 
 	lockFn := "pg_try_advisory_lock_shared"
 	if l.exclusive {
