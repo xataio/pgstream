@@ -22,8 +22,8 @@ label "ai-review" added ─▶ deterministic gates ─▶ (conditionally) Claude
 A PR touching a deny-listed area is escalated to a human regardless of what the
 model thinks of the code.
 
-- **APPROVE** → the agent posts a real approving PR review (as xata-bot, so it can
-  count toward branch protection) and keeps the label.
+- **APPROVE** → the agent posts a real approving PR review (as the Xata Workflow
+  Authentication app, so it can count toward branch protection) and keeps the label.
 - **REFUSE / ESCALATE** → the agent posts a sticky comment explaining why and
   removes the label, so it can be re-added after a fix.
 - **New push (`synchronize`)** → a stale approval is dismissed unless the delta
@@ -38,7 +38,7 @@ model thinks of the code.
 | `*.md`, `docs/`, `coverage/` | **Inert** → auto-approve without an LLM call; dismiss keeps an approval only across inert deltas |
 | `*_test.go`, `testdata/`, `mocks/`, generated `*-definition.json` | **Size-exempt but reviewed** → excluded from the size ceiling, but still get an LLM review (CI compiles/runs test files, so they are not auto-approved) |
 | > 300 substantive lines or > 15 substantive files, or > 3000 changed files | **Size ceiling** → ESCALATE (too big to classify/auto-review) |
-| Draft / merged / closed / bot-authored (incl. xata-bot) | **Skipped** → the agent only reviews open, ready-for-review PRs |
+| Draft / merged / closed / bot-authored (incl. the app) | **Skipped** → the agent only reviews open, ready-for-review PRs |
 | Merge-conflicted | **ESCALATE** → rebase before review |
 
 The tool's Go code lives in `tools/pr-approval-agent/`, but the **config** — the
@@ -108,22 +108,20 @@ Config and workflow (under `.github/`):
 
 ## One-time setup
 
-### 1. Bot identity (xata-bot)
+### 1. Bot identity (Xata Workflow Authentication app)
 
-Reviews are posted as the **xata-bot** machine user, authenticated with a PAT.
-A real user's approving review counts toward required-review branch protection,
-unlike the built-in `GITHUB_TOKEN`.
+Reviews are posted as the **Xata Workflow Authentication** GitHub App. Each job
+mints an installation token with `actions/create-github-app-token`. Approvals
+from the built-in `GITHUB_TOKEN` do not count toward required-review branch
+protection.
 
 Requirements:
-- xata-bot must have **write access** to the repo (to post reviews and manage the
-  label).
-- Its PAT needs **pull-requests: read & write** (a fine-grained PAT scoped to
-  `xataio/pgstream`, or a classic `repo`-scoped token). PATs expire — rotate
-  before expiry or the agent will start failing.
-- The bot login is `xata-bot` — kept in sync via `defaultBotLogin` in `main.go`
-  and `REVIEW_BOT_LOGIN` in the workflow. (To use a GitHub App instead, swap the
-  workflow's `GH_TOKEN` for an `actions/create-github-app-token` step and set the
-  login to `<app-name>[bot]`.)
+- The app must be installed on `xataio/pgstream` with **pull-requests: read &
+  write** (to post reviews and manage the label).
+- The repo reads the org variable `WORKFLOW_AUTH_CLIENT_ID` and the org secret
+  `WORKFLOW_AUTH_PRIVATE_KEY`.
+- The bot login is `xata-workflow-authentication[bot]`, kept in sync via
+  `defaultBotLogin` in `main.go` and `REVIEW_BOT_LOGIN` in the workflow.
 
 ### 2. Add repo secrets
 
@@ -131,7 +129,7 @@ In `xataio/pgstream → Settings → Secrets and variables → Actions`:
 
 | Secret | Value |
 | --- | --- |
-| `GIT_TOKEN` | xata-bot's PAT (already present — reused from the release workflow) |
+| `WORKFLOW_AUTH_PRIVATE_KEY` | the app private key (org secret, already present) |
 | `REVIEW_ANTHROPIC_API_KEY` | an Anthropic API key for the review LLM (new) |
 
 ### 3. Create the trigger label
@@ -141,10 +139,10 @@ the agent.
 
 ### 4. (Optional) require the bot in branch protection
 
-To make an approval meaningful, require a review from xata-bot, or rely on it as
+To make an approval meaningful, require a review from the app, or rely on it as
 an advisory approval alongside human review. The agent **removes the label on
 REFUSE/ESCALATE** and dismisses its own approval on substantive pushes — it is an
-assistant, not a merge gate on its own. Note xata-bot cannot approve its own PRs,
+assistant, not a merge gate on its own. Note the app cannot approve its own PRs,
 so bot-authored PRs are skipped.
 
 ## Local testing
