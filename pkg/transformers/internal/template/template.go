@@ -16,6 +16,7 @@ import (
 
 	"github.com/Masterminds/sprig/v3"
 	greenmasktoolkit "github.com/eminano/greenmask/pkg/toolkit"
+	"github.com/xataio/pgstream/pkg/transformers/internal/mask"
 	"github.com/xataio/pgstream/pkg/transformers/internal/pool"
 )
 
@@ -54,5 +55,17 @@ func (t *Template) Execute(w io.Writer, data any) error {
 func funcMap() texttemplate.FuncMap {
 	fm := greenmasktoolkit.FuncMap()
 	maps.Copy(fm, sprig.FuncMap())
+	if masking, ok := fm["masking"].(func(string, string) (string, error)); ok {
+		fm["masking"] = func(dataType, v string) (string, error) {
+			switch dataType {
+			case greenmasktoolkit.MTelephone:
+				return mask.Telephone(v), nil
+			case greenmasktoolkit.MURL:
+				return mask.URL(v), nil
+			default:
+				return masking(dataType, v)
+			}
+		}
+	}
 	return fm
 }
