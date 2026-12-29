@@ -167,6 +167,85 @@ func Test_BulkQueries_AcceptedByPostgres(t *testing.T) {
 			},
 		},
 		{
+			// array key: every event carries a whole array, and arrays of
+			// different lengths share the batch
+			name: "bulk delete on an array primary key",
+			setup: []string{
+				`CREATE TABLE bulk_delete_array(tags text[] PRIMARY KEY, name text)`,
+				`INSERT INTO bulk_delete_array(tags, name) VALUES
+					('{a,b}', 'pair'), ('{"c,d"}', 'comma'), ('{}', 'empty'), ('{a}', 'kept')`,
+			},
+			build: func(t *testing.T, a *dmlAdapter) []*query {
+				events := make([]*wal.Data, 0, 3)
+				for _, tags := range []string{"{a,b}", `{"c,d"}`, "{}"} {
+					events = append(events, &wal.Data{
+						Action: "D",
+						Schema: "public",
+						Table:  "bulk_delete_array",
+						Identity: []wal.Column{
+							{Name: "tags", Type: "text[]", Value: tags},
+						},
+					})
+				}
+				queries, err := a.buildBulkDeleteQuery(events, schemaInfo{})
+				require.NoError(t, err)
+				require.Len(t, queries, 1)
+				return queries
+			},
+			wantSQL: "IN (SELECT unnest($1::text[])::text[])",
+			assert: func(t *testing.T, conn pglib.Querier) {
+				requireCount(t, conn, "SELECT count(*) FROM bulk_delete_array", 1)
+				requireNameAt(t, conn, "SELECT name FROM bulk_delete_array", "kept")
+			},
+		},
+		{
+			// REPLICA IDENTITY FULL puts every column in the identity. The
+			// decoy shares its id with a deleted row, so the arrays have to
+			// stay paired with the right scalar key.
+			name: "bulk delete on a full identity with array columns",
+			setup: []string{
+				`CREATE TABLE bulk_delete_full(
+					id      integer,
+					tags    text[],
+					scores  integer[],
+					prices  numeric(10,2)[],
+					seen_at timestamptz[]
+				)`,
+				`INSERT INTO bulk_delete_full VALUES
+					(1, '{a,b}', '{1}', '{1.50}', '{2026-01-02 03:04:05+00}'),
+					(2, '{c}', '{2,3}', '{2.00,NULL}', '{}'),
+					(1, '{c}', '{2,3}', '{2.00,NULL}', '{}')`,
+			},
+			build: func(t *testing.T, a *dmlAdapter) []*query {
+				event := func(id float64, tags, scores, prices, seenAt string) *wal.Data {
+					return &wal.Data{
+						Action: "D",
+						Schema: "public",
+						Table:  "bulk_delete_full",
+						Identity: []wal.Column{
+							{Name: "id", Type: "integer", Value: id},
+							{Name: "tags", Type: "text[]", Value: tags},
+							{Name: "scores", Type: "integer[]", Value: scores},
+							{Name: "prices", Type: "numeric(10,2)[]", Value: prices},
+							{Name: "seen_at", Type: "timestamp with time zone[]", Value: seenAt},
+						},
+					}
+				}
+				queries, err := a.buildBulkDeleteQuery([]*wal.Data{
+					event(1, "{a,b}", "{1}", "{1.50}", `{"2026-01-02 03:04:05+00"}`),
+					event(2, "{c}", "{2,3}", "{2.00,NULL}", "{}"),
+				}, schemaInfo{})
+				require.NoError(t, err)
+				require.Len(t, queries, 1)
+				return queries
+			},
+			wantSQL: "c2::text[]",
+			assert: func(t *testing.T, conn pglib.Querier) {
+				requireCount(t, conn, "SELECT count(*) FROM bulk_delete_full", 1)
+				requireCount(t, conn, "SELECT id FROM bulk_delete_full WHERE tags = '{c}'", 1)
+			},
+		},
+		{
 			// the conflicting row is seeded first, so the ON CONFLICT target
 			// is actually exercised rather than merely present in the SQL
 			name: "bulk insert with on conflict do nothing",

@@ -203,6 +203,55 @@ func TestBuildBulkDeleteQuery_SinglePK_EnumArray(t *testing.T) {
 	require.Equal(t, []any{[]any{"{BiteScan}"}}, queries[0].args)
 }
 
+// An array column of any other type is bound as text[] as well. ANY and unnest
+// unwrap every level of $1::text[][], which leaves postgres comparing text[]
+// against text.
+func TestBuildBulkDeleteQuery_SinglePK_Array(t *testing.T) {
+	t.Parallel()
+
+	adapter := newTestDMLAdapter(t)
+
+	for _, colType := range []string{"text[]", "integer[]", "numeric(10,2)[]", "timestamp with time zone[]"} {
+		events := []*wal.Data{
+			deleteEvent("public", "tagged", "tags", colType, "{1,2}"),
+			deleteEvent("public", "tagged", "tags", colType, "{3}"),
+		}
+
+		queries, err := adapter.buildBulkDeleteQuery(events, schemaInfo{})
+		require.NoError(t, err)
+		require.Len(t, queries, 1)
+		require.Equal(t,
+			`DELETE FROM "public"."tagged" WHERE "tags" IN (SELECT unnest($1::text[])::`+colType+`)`,
+			queries[0].sql)
+		require.Equal(t, []any{[]any{"{1,2}", "{3}"}}, queries[0].args)
+	}
+}
+
+func TestBuildBulkDeleteQuery_CompositePK_Array(t *testing.T) {
+	t.Parallel()
+
+	adapter := newTestDMLAdapter(t)
+
+	events := []*wal.Data{
+		{
+			Action: "D", Schema: "public", Table: "tagged",
+			Identity: []wal.Column{
+				{Name: "id", Type: "integer", Value: float64(1)},
+				{Name: "tags", Type: "text[]", Value: "{a,b}"},
+			},
+		},
+	}
+
+	queries, err := adapter.buildBulkDeleteQuery(events, schemaInfo{})
+	require.NoError(t, err)
+	require.Len(t, queries, 1)
+	require.Equal(t,
+		`DELETE FROM "public"."tagged" WHERE ("id","tags") IN `+
+			`(SELECT c1,c2::text[] FROM unnest($1::int4[],$2::text[]) AS u(c1,c2))`,
+		queries[0].sql)
+	require.Equal(t, []any{[]any{float64(1)}, []any{"{a,b}"}}, queries[0].args)
+}
+
 // A domain over an enum needs the *column* side cast as well: the enum
 // comparison operators are polymorphic over anyenum, which does not accept a
 // domain, so postgres rejects `my_domain = my_enum` with "operator does not
