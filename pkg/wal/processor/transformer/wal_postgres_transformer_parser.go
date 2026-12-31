@@ -23,6 +23,9 @@ type PostgresTransformerParser struct {
 	builder        transformerBuilder
 	pgtypeMap      *pglib.Mapper
 	requiredTables []string
+	// discoverPartitions finds the partitions of the tables with rules. It is
+	// not set when the partitions are not looked up.
+	discoverPartitions partitionDiscoveryFn
 
 	warnings []string
 	// only a postgres target actually enforces a unique index; elsewhere the
@@ -129,6 +132,8 @@ func NewPostgresTransformerParser(ctx context.Context, pgURL string, builder tra
 		pgtypeMap:      pglib.NewMapper(pool),
 		requiredTables: requiredTables,
 		logger:         loglib.NewNoopLogger(),
+
+		discoverPartitions: pglib.DiscoverPartitions,
 	}
 	for _, opt := range opts {
 		opt(parser)
@@ -144,6 +149,11 @@ func (v *PostgresTransformerParser) ParseAndValidate(ctx context.Context, rules 
 	// reset before any early return, so a failed call cannot leave the
 	// previous call's warnings visible through Warnings
 	v.warnings = nil
+
+	rules, err := v.addPartitionRules(ctx, rules)
+	if err != nil {
+		return nil, err
+	}
 
 	// validate that all required tables are present in the rules
 	if err := v.validateAllRequiredTables(ctx, rules); err != nil {
