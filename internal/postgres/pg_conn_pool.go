@@ -104,6 +104,14 @@ func WithRawJSONDecoding() PoolOption {
 	}
 }
 
+func (c *Pool) HijackConn(ctx context.Context) (*Conn, error) {
+	conn, err := c.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to acquire a postgres connection: %w", MapError(err))
+	}
+	return &Conn{conn: conn.Hijack()}, nil
+}
+
 func (c *Pool) QueryRow(ctx context.Context, dest []any, query string, args ...any) error {
 	row := c.Pool.QueryRow(ctx, query, args...)
 	return MapError(row.Scan(dest...))

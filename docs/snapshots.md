@@ -59,4 +59,31 @@ To keep a good copy, snapshot into a **new, empty database** (`create_target_db:
 URL naming it) and repoint consumers only once the run has succeeded. An empty target has
 nothing to drop, so `clean_target_db` isn't needed there.
 
+## Interrupted snapshots
+
+When a snapshot recorder is configured, pgstream records each snapshot in the
+`pgstream.snapshot_requests` table. A process that is killed during a snapshot leaves its request
+open.
+
+With `repeatable_snapshots: true`, the next run marks the open request as failed and takes the
+snapshot again. The target can contain a part of the rows from the interrupted run. Set
+`clean_target_db: true` to remove them before the data is copied.
+
+The owner of a request holds a session advisory lock in the recorder database. pgstream takes over an
+open request only when that lock is free. While the owner runs, another run for the same tables stops
+with an error. This query shows the owners:
+
+```sql
+SELECT l.objid AS req_id, a.pid, a.client_addr, a.backend_start
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.locktype = 'advisory' AND l.classid = 'pgstream.snapshot_requests'::regclass
+  AND a.datname = current_database();
+```
+
+If a host fails, Postgres can keep its session open until the TCP keepalive ends it. To continue
+sooner, end that session with `pg_terminate_backend(pid)`.
+
+Session advisory locks do not work through a connection pooler in transaction mode. Use a direct
+connection, or a pooler in session mode, for the recorder URL.
+
 For more details into the snapshot implementation and performance benchmarking, check out this [blogpost](https://xata.io/blog/behind-the-scenes-speeding-up-pgstream-snapshots-for-postgresql). For details on how to use and configure the snapshot mode, check the [snapshot tutorial](tutorials/postgres_snapshot.md).

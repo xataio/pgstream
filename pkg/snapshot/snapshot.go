@@ -18,6 +18,7 @@ type Snapshot struct {
 }
 
 type Request struct {
+	ID     int
 	Schema string
 	Tables []string
 	Status Status
