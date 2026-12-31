@@ -326,7 +326,7 @@ Use the included SigNoz setup or tools like Jaeger/Zipkin to visualize and analy
 
 ## Profiling
 
-pgstream includes built-in Go profiling capabilities using Go's [`net/http/pprof`](pkg.go.dev/net/http/pprof) package for performance analysis and debugging.
+pgstream includes built-in Go profiling capabilities using Go's [`net/http/pprof`](https://pkg.go.dev/net/http/pprof) package for performance analysis and debugging.
 
 ### Enabling Profiling
 
