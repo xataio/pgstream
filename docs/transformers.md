@@ -891,6 +891,32 @@ transformations:
               {{- end -}}
 ```
 
+#### Calling another transformer
+
+Use `column_transformer` (alias `call_transformer`) with a Sprig `dict` to run another transformer on a value. For example, this template scrambles the email address and replaces its domain. The replacement domain includes the leading `@`.
+
+```yaml
+name: template
+parameters:
+  template: |-
+    {{ $email := .GetValue -}}
+    {{ column_transformer (dict
+         "name" "email"
+         "parameters" (dict "replacement_domain" "@foobar.example.invalid")
+         "value" $email) }}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `name` | Required transformer name. |
+| `parameters` | Optional dictionary of transformer settings. |
+| `dynamic_parameters` | Optional dictionary mapping parameters to columns, such as `(dict "country" (dict "column" "region"))`. |
+| `value` | Optional input. Omitting it uses `.GetValue`, so the example can also omit the `$email` assignment and the `"value" $email` pair. |
+
+The called transformer receives the current column type and the row's dynamic values. An unknown key, missing or unknown name, invalid configuration, or transformer error stops template execution. Templates can call other templates up to a total depth of 16, including the outer template.
+
+Each distinct configuration is cached until the outer transformer closes. Put row-specific input in `value` to reuse the same configuration across rows.
+
 </details>
 
  <details>

@@ -468,3 +468,80 @@ func TestTemplateTransformer_Transform_WithGreenmaskToolkitFuncs(t *testing.T) {
 		})
 	}
 }
+
+type recordingBuilder struct {
+	configs []Config
+	child   recordingTransformer
+}
+
+func (b *recordingBuilder) New(cfg *Config) (Transformer, error) {
+	if cfg.Name != "record" {
+		return nil, ErrUnsupportedTransformer
+	}
+	b.configs = append(b.configs, *cfg)
+	return &b.child, nil
+}
+
+type recordingTransformer struct {
+	Transformer
+	values []Value
+	closed int
+}
+
+func (r *recordingTransformer) Transform(_ context.Context, v Value) (any, error) {
+	r.values = append(r.values, v)
+	return v.GetValue(), nil
+}
+
+func (r *recordingTransformer) Close() error {
+	r.closed++
+	return nil
+}
+
+func TestTemplateTransformer_ColumnTransformer(t *testing.T) {
+	builder := &recordingBuilder{}
+	tmpl, err := NewTemplateTransformer(ParameterValues{
+		"template": `{{- $args := dict "name" "record" "parameters" (dict "prefix" "abc")
+			"dynamic_parameters" (dict "country" (dict "column" "region")) -}}
+			{{ column_transformer $args }}|{{ call_transformer (set $args "value" "other") }}`,
+	}, WithTransformerBuilder(builder))
+	require.NoError(t, err)
+
+	dynamic := map[string]any{"region": "US"}
+	for _, input := range []string{"first", "second"} {
+		got, err := tmpl.Transform(t.Context(), NewValue(input, "text", dynamic))
+		require.NoError(t, err)
+		require.Equal(t, input+"|other", got)
+	}
+	require.Equal(t, []Config{{
+		Name:              "record",
+		Parameters:        ParameterValues{"prefix": "abc"},
+		DynamicParameters: ParameterValues{"country": map[string]any{"column": "region"}},
+	}}, builder.configs)
+	require.Equal(t, []Value{
+		NewValue("first", "text", dynamic), NewValue("other", "text", dynamic),
+		NewValue("second", "text", dynamic), NewValue("other", "text", dynamic),
+	}, builder.child.values)
+	require.NoError(t, tmpl.Close())
+	require.Equal(t, 1, builder.child.closed)
+}
+
+func TestTemplateTransformer_ColumnTransformerErrors(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want error
+	}{
+		{`dict`, ErrInvalidParameters},
+		{`dict "name" "missing"`, ErrUnsupportedTransformer},
+		{`dict "name" "record" "extra" true`, ErrUnknownParameter},
+		{`dict "name" "record" "parameters" 1`, ErrInvalidParameters},
+		{`dict "name" "record" "dynamic_parameters" false`, ErrInvalidParameters},
+	} {
+		tmpl, err := NewTemplateTransformer(ParameterValues{
+			"template": `{{ column_transformer (` + tc.args + `) }}`,
+		}, WithTransformerBuilder(&recordingBuilder{}))
+		require.NoError(t, err)
+		_, err = tmpl.Transform(t.Context(), Value{})
+		require.ErrorIs(t, err, tc.want, tc.args)
+	}
+}
