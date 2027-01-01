@@ -60,6 +60,11 @@ func (a *dmlAdapter) getIdentityColumns(d *wal.Data) ([]wal.Column, error) {
 //
 // Identity columns whose type is a user-defined enum are bound as text[] and
 // cast back on the target instead, see bindAsText.
+//
+// Array identity columns are also bound as text[], one array literal per row.
+// Postgres has no array of arrays: text[][] is the same type as text[], and ANY
+// and unnest unwrap it down to the element. So each literal is cast to the
+// column type after the unnest.
 func (a *dmlAdapter) buildBulkDeleteQuery(events []*wal.Data, si schemaInfo) ([]*query, error) {
 	if len(events) == 0 {
 		return nil, nil
@@ -180,10 +185,14 @@ func (a *dmlAdapter) buildBulkDeleteSinglePK(events []*wal.Data, refCol wal.Colu
 	}
 
 	colName := pglib.QuoteIdentifier(refCol.Name)
+	enumCol, isEnum := bindAsText(colName, si)
 	var sql string
-	if enumCol, isEnum := bindAsText(colName, si); isEnum {
+	switch {
+	case isEnum:
 		sql = fmt.Sprintf("DELETE FROM %s WHERE %s", tableName, enumComparison(colName, enumCol, "$1"))
-	} else {
+	case isArray(refCol.Type):
+		sql = fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT unnest($1::text[])::%s)", tableName, colName, refCol.Type)
+	default:
 		sql = fmt.Sprintf("DELETE FROM %s WHERE %s = ANY($1::%s)", tableName, colName, pgArrayType(refCol.Type))
 	}
 
@@ -203,8 +212,9 @@ func (a *dmlAdapter) buildBulkDeleteSinglePK(events []*wal.Data, refCol wal.Colu
 // One array parameter is bound per PK column, so the parameter count is
 // constant (numPKCols) regardless of how many rows are deleted.
 //
-// Columns that must be bound as text[] (see bindAsText) are cast back inside
-// the unnest projection, which requires naming the unnest output columns:
+// Columns that must be bound as text[] (see bindAsText), and array columns, are
+// cast back inside the unnest projection, which requires naming the unnest
+// output columns:
 //
 //	DELETE FROM t WHERE (a,b) IN (SELECT c1,c2::my_enum FROM unnest($1::a[],$2::text[]) AS u(c1,c2))
 //
@@ -229,6 +239,10 @@ func (a *dmlAdapter) buildBulkDeleteCompositePK(events []*wal.Data, numPKCols in
 		unnestAliases[i] = fmt.Sprintf("c%d", i+1)
 		enumCol, isEnum := bindAsText(colNames[i], si)
 		switch {
+		case !isEnum && isArray(c.Type):
+			needsCast = true
+			unnestArgs[i] = fmt.Sprintf("$%d::text[]", i+1)
+			selectItems[i] = fmt.Sprintf("%s::%s", unnestAliases[i], c.Type)
 		case !isEnum:
 			unnestArgs[i] = fmt.Sprintf("$%d::%s", i+1, pgArrayType(c.Type))
 			selectItems[i] = unnestAliases[i]
