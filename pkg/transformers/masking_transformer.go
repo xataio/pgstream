@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ggwhite/go-masker"
+	"github.com/xataio/pgstream/pkg/transformers/internal/mask"
 )
 
 const (
@@ -109,11 +110,11 @@ func NewMaskingTransformer(params ParameterValues) (*MaskingTransformer, error) 
 	case mID:
 		mf = m.ID
 	case mTelephone:
-		mf = m.Telephone
+		mf = mask.Telephone
 	case mCreditCard:
 		mf = m.CreditCard
 	case mURL:
-		mf = m.URL
+		mf = mask.URL
 	case mCustom:
 		mf, err = getCustomMaskingFn(params)
 		if err != nil {

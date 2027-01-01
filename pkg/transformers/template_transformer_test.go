@@ -435,6 +435,33 @@ func TestTemplateTransformer_Transform_WithGreenmaskToolkitFuncs(t *testing.T) {
 			wantErr:    nil,
 		},
 		{
+			name:  "ok - masking func, tel with country code",
+			value: "+34 612 345 678",
+			params: ParameterValues{
+				"template": "{{ masking \"tel\" .GetValue }}",
+			},
+			wantOutput: "+34612******",
+			wantErr:    nil,
+		},
+		{
+			name:  "ok - masking func, url that cannot be parsed",
+			value: "postgres://admin:pa%ss@localhost/db",
+			params: ParameterValues{
+				"template": "{{ masking \"url\" .GetValue }}",
+			},
+			wantOutput: "***********************************",
+			wantErr:    nil,
+		},
+		{
+			name:  "ok - masking func, url with nested scheme",
+			value: "jdbc:postgresql://admin:secret@localhost/db",
+			params: ParameterValues{
+				"template": "{{ masking \"url\" .GetValue }}",
+			},
+			wantOutput: "*******************************************",
+			wantErr:    nil,
+		},
+		{
 			name:  "ok - random integer",
 			value: 3,
 			params: ParameterValues{

@@ -138,6 +138,60 @@ func TestMaskingTransformer_Transform(t *testing.T) {
 			wantErr: nil,
 		},
 		{
+			name: "ok - tel with 8 digits",
+			params: ParameterValues{
+				"type": "tel",
+			},
+			input:   "2799-3078",
+			want:    "2799-****",
+			wantErr: nil,
+		},
+		{
+			name: "ok - tel with 9 digits",
+			params: ParameterValues{
+				"type": "tel",
+			},
+			input:   "612 345 678",
+			want:    "61234****",
+			wantErr: nil,
+		},
+		{
+			name: "ok - tel with country code",
+			params: ParameterValues{
+				"type": "tel",
+			},
+			input:   "+34 612 345 678",
+			want:    "+34612******",
+			wantErr: nil,
+		},
+		{
+			name: "ok - tel with extension",
+			params: ParameterValues{
+				"type": "tel",
+			},
+			input:   "+1 (415) 555-2671 ext 12",
+			want:    "+14155***********",
+			wantErr: nil,
+		},
+		{
+			name: "ok - tel shorter than the mask",
+			params: ParameterValues{
+				"type": "tel",
+			},
+			input:   "112",
+			want:    "***",
+			wantErr: nil,
+		},
+		{
+			name: "ok - tel empty",
+			params: ParameterValues{
+				"type": "tel",
+			},
+			input:   "",
+			want:    "",
+			wantErr: nil,
+		},
+		{
 			name: "ok - id",
 			params: ParameterValues{
 				"type": "id",
@@ -162,6 +216,69 @@ func TestMaskingTransformer_Transform(t *testing.T) {
 			},
 			input:   "http://admin:mysecretpassword@localhost:1234/uri",
 			want:    "http://admin:xxxxx@localhost:1234/uri",
+			wantErr: nil,
+		},
+		{
+			name: "ok - url that cannot be parsed, with credentials",
+			params: ParameterValues{
+				"type": "url",
+			},
+			input:   "postgres://admin:pa%ss@localhost/db",
+			want:    "***********************************",
+			wantErr: nil,
+		},
+		{
+			name: "ok - url with nested scheme, with credentials",
+			params: ParameterValues{
+				"type": "url",
+			},
+			input:   "jdbc:postgresql://admin:secret@localhost/db",
+			want:    "*******************************************",
+			wantErr: nil,
+		},
+		{
+			name: "ok - url without scheme, with credentials",
+			params: ParameterValues{
+				"type": "url",
+			},
+			input:   "admin:secret@localhost:5432/db",
+			want:    "******************************",
+			wantErr: nil,
+		},
+		{
+			name: "ok - url without scheme, password starting with #",
+			params: ParameterValues{
+				"type": "url",
+			},
+			input:   "admin:#secret@localhost:5432/db",
+			want:    "*******************************",
+			wantErr: nil,
+		},
+		{
+			name: "ok - url with nested scheme, without credentials",
+			params: ParameterValues{
+				"type": "url",
+			},
+			input:   "jdbc:postgresql://localhost/db",
+			want:    "jdbc:postgresql://localhost/db",
+			wantErr: nil,
+		},
+		{
+			name: "ok - url with @ in the path",
+			params: ParameterValues{
+				"type": "url",
+			},
+			input:   "https://localhost/@admin",
+			want:    "https://localhost/@admin",
+			wantErr: nil,
+		},
+		{
+			name: "ok - url that cannot be parsed, without credentials",
+			params: ParameterValues{
+				"type": "url",
+			},
+			input:   "http://localhost/100%",
+			want:    "http://localhost/100%",
 			wantErr: nil,
 		},
 		{

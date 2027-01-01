@@ -902,6 +902,8 @@ transformations:
 
 A `custom` mask that would cover zero characters (for example `mask_begin: 3` with `mask_end: 3`, or `unmask_begin: 0`) is rejected at startup: it leaves values completely unmasked, which silently defeats anonymization. Use the `noop` transformer if passing a column through untouched is what you want.
 
+`type: tel` removes spaces, brackets and dashes, and always masks at least the last 4 characters of the number (all of them if it has 4 or fewer). `type: url` redacts the password in `scheme://user:password@host` URLs; a value that contains an `@` and cannot be parsed, or has no `//` after the scheme (`jdbc:postgresql://...`, `user:password@host`), is masked entirely.
+
 | Supported PostgreSQL types          |
 | ----------------------------------- |
 | `text`, `varchar`, `char`, `bpchar` |
@@ -932,6 +934,7 @@ transformations:
 | ------------------------ | ------------------------ | ---------------------- |
 | `aVeryStrongPassword123` | `type: password`         | `************`         |
 | `john.doe@example.com`   | `type: email`            | `joh****e@example.com` |
+| `+34 612 345 678`        | `type: tel`              | `+34612******`         |
 | `Sensitive Data`         | `type: default`          | `**************`       |
 
 With `custom` type, the masking function is defined by the user, by providing beginning and end indexes for masking. If the input is shorter than the end index, the rest of the string will all be masked. See the third example below.
